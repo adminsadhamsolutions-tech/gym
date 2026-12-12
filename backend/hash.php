@@ -1,9 +1,14 @@
 <?php
-$email = "Orien@fitness.com";
-$password = "Netrajagan@2022";
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
 
-$hashedPassword = password_hash($password, PASSWORD_BCRYPT);
+$password = readline('Password to hash: ');
+if ($password === '') {
+    fwrite(STDERR, "A non-empty password is required.\n");
+    exit(1);
+}
 
-echo "Email: " . $email . "<br>";
-echo "Hashed Password: " . $hashedPassword;
+echo password_hash($password, PASSWORD_DEFAULT) . PHP_EOL;
 ?>

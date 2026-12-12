@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FaDollarSign, FaUsers, FaCheckCircle, FaExclamationTriangle, FaWhatsapp, FaBell, FaClock } from 'react-icons/fa';
+import { FaDollarSign, FaUsers, FaCheckCircle, FaExclamationTriangle, FaWhatsapp, FaBell, FaClock, FaExclamationCircle } from 'react-icons/fa';
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, Tooltip, Legend } from 'chart.js';
 import { Bar } from 'react-chartjs-2';
 import axios from '../api/axiosConfig';
@@ -8,7 +8,12 @@ import Card from '../components/ui/Card';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
 import Alert from '../components/ui/Alert';
-import { buildExpiryMessage, buildWhatsAppUrl } from '../utils/whatsappHelpers';
+import { prepareWhatsAppMessage } from '../utils/whatsapp';
+
+const localDate = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip, Legend);
 
@@ -19,6 +24,8 @@ const Dashboard = () => {
   const [loading, setLoading] = useState(true);
   const [sendingWhatsapp, setSendingWhatsapp] = useState(null);
   const [successMessage, setSuccessMessage] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [openedAlerts, setOpenedAlerts] = useState([]);
 
   useEffect(() => {
     const loadData = async () => {
@@ -31,6 +38,7 @@ const Dashboard = () => {
         setPayments(paymentsRes.data.data || []);
       } catch (error) {
         console.error(error);
+        setLoadError('Unable to load dashboard data.');
       } finally {
         setLoading(false);
       }
@@ -41,43 +49,42 @@ const Dashboard = () => {
   const handleSendExpiryAlert = async (member) => {
     setSendingWhatsapp(member.id);
     try {
-      const whatsappUrl = buildWhatsAppUrl(member.mobile_number, buildExpiryMessage(member));
-      window.open(whatsappUrl, '_blank');
-      await axios.post('/whatsapp', {
-        action: 'send_expiry_alert',
-        member_id: member.id
-      });
-      setMembers(members.map((m) => (m.id === member.id ? { ...m, renewal_message_status: 'sent' } : m)));
-      setSuccessMessage('Renewal alert sent successfully!');
+      const popup = window.open('', '_blank');
+      await prepareWhatsAppMessage(member.id, 'pending_payment', {}, popup);
+      setOpenedAlerts((previous) => [...previous, member.id]);
+      setSuccessMessage('WhatsApp opened with a prepared reminder. Review it and press Send there.');
     } catch (error) {
-      console.error(error);
+      setLoadError(error.response?.data?.message || error.message || 'Unable to prepare WhatsApp reminder.');
     } finally {
       setSendingWhatsapp(null);
     }
   };
 
   const stats = useMemo(() => {
+    const now = new Date();
+    const today = localDate();
     const total = members.length;
-    const active = members.filter((member) => new Date(member.end_date) >= new Date()).length;
-    const expired = total - active;
+    const active = members.filter((member) => (member.start_date || member.joining_date) <= today && member.end_date >= today).length;
+    const expired = members.filter((member) => member.end_date < today).length;
+    const pendingMembers = members.filter((member) => Number(member.remaining_amount) > 0);
+    const outstanding = pendingMembers.reduce((sum, member) => sum + Number(member.remaining_amount), 0);
     const todayRevenue = payments
-      .filter((pay) => new Date(pay.created_at).toDateString() === new Date().toDateString())
+      .filter((pay) => String(pay.transaction_date || '').slice(0, 10) === today)
       .reduce((sum, pay) => sum + Number(pay.amount), 0);
     const monthlyRevenue = payments
-      .filter((pay) => new Date(pay.created_at).getMonth() === new Date().getMonth())
+      .filter((pay) => {
+        if (!pay.transaction_date) return false;
+        const date = new Date(`${pay.transaction_date}T00:00:00`);
+        return date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear();
+      })
       .reduce((sum, pay) => sum + Number(pay.amount), 0);
 
     const expiryAlerts = members.filter((member) => {
-      const diff = new Date(member.end_date) - new Date();
-      return diff >= 0 && diff <= 1000 * 60 * 60 * 24 * 10;
+      const days = (Date.parse(`${member.end_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000;
+      return days >= 0 && days <= 10;
     });
 
-    const recentExpiry = members.filter((member) => {
-      const diff = new Date(member.end_date) - new Date();
-      return diff >= 0 && diff <= 1000 * 60 * 60 * 24 * 3;
-    });
-
-    return { total, active, expired, todayRevenue, monthlyRevenue, expiryAlerts, recentExpiry };
+    return { total, active, expired, todayRevenue, monthlyRevenue, expiryAlerts, pendingMembers, outstanding };
   }, [members, payments]);
 
   const chartData = {
@@ -98,13 +105,14 @@ const Dashboard = () => {
       {successMessage && (
         <Alert type="success" message={successMessage} onClose={() => setSuccessMessage('')} />
       )}
+      {loadError && <Alert type="error" message={loadError} onClose={() => setLoadError('')} />}
 
       <div className="mb-6">
         <h2 className="text-3xl font-semibold text-slate-900 dark:text-slate-100">Dashboard</h2>
         <p className="mt-2 text-slate-500 dark:text-slate-400">Welcome to your Gym ERP system. Monitor your memberships and revenue at a glance.</p>
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-4 mb-6">
+      <div className="grid gap-6 xl:grid-cols-5 mb-6">
         <button 
           onClick={() => navigate('/members')}
           className="rounded-3xl border border-slate-200 bg-white p-6 shadow-soft dark:border-slate-800 dark:bg-slate-950 cursor-pointer hover:shadow-lg transition-shadow text-left"
@@ -153,6 +161,19 @@ const Dashboard = () => {
             <FaDollarSign className="text-4xl text-sky-600 dark:text-orange-400" />
           </div>
         </button>
+        <button
+          onClick={() => navigate('/payments/pending')}
+          className="rounded-3xl border border-red-200 bg-white p-6 shadow-soft dark:border-red-900 dark:bg-slate-950 cursor-pointer hover:shadow-lg transition-shadow text-left"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400 mb-3">Outstanding</p>
+              <p className="text-3xl font-semibold text-red-600 dark:text-red-400">₹{stats.outstanding.toFixed(2)}</p>
+              <p className="mt-1 text-xs text-slate-500">{stats.pendingMembers.length} members</p>
+            </div>
+            <FaExclamationCircle className="text-3xl text-red-600 dark:text-red-400" />
+          </div>
+        </button>
       </div>
 
       <div className="mt-6 grid gap-6 xl:grid-cols-3 mb-6">
@@ -184,14 +205,14 @@ const Dashboard = () => {
             <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">Latest 5</span>
           </div>
           <div className="space-y-3">
-            {payments.length > 0 ? payments.slice(-5).reverse().map((item) => (
+            {payments.length > 0 ? payments.slice(0, 5).map((item) => (
               <div key={item.id} className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 to-white p-4 dark:border-slate-700 dark:from-slate-900 dark:to-slate-800">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex-1">
                     <p className="font-semibold text-slate-900 dark:text-slate-100">{item.member_name || 'Member'}</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                       <FaClock className="inline mr-1" size={10} />
-                      {new Date(item.created_at).toLocaleDateString('en-IN')} • {item.type === 'cash' ? 'Cash' : 'Online'}
+                      {item.transaction_date ? new Date(`${item.transaction_date}T00:00:00`).toLocaleDateString('en-IN') : 'Date unknown'} • {item.type === 'cash' ? 'Cash' : 'Online'}
                     </p>
                   </div>
                   <div className="text-right">
@@ -223,7 +244,8 @@ const Dashboard = () => {
           </div>
           <div className="space-y-3">
             {stats.expiryAlerts.length > 0 ? stats.expiryAlerts.slice(0, 5).map((member) => {
-              const daysLeft = Math.ceil((new Date(member.end_date) - new Date()) / (1000 * 60 * 60 * 24));
+              const today = localDate();
+              const daysLeft = Math.ceil((Date.parse(`${member.end_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
               const isUrgent = daysLeft <= 3;
               return (
                 <div 
@@ -243,7 +265,7 @@ const Dashboard = () => {
                         Expires in {daysLeft} days • {new Date(member.end_date).toLocaleDateString('en-IN')}
                       </p>
                     </div>
-                    {member.renewal_message_status !== 'sent' && (
+                    {Number(member.remaining_amount) > 0 && !openedAlerts.includes(member.id) && (
                       <button
                         onClick={() => handleSendExpiryAlert(member)}
                         disabled={sendingWhatsapp === member.id}
@@ -253,8 +275,8 @@ const Dashboard = () => {
                         {sendingWhatsapp === member.id ? 'Sending...' : 'Alert'}
                       </button>
                     )}
-                    {member.renewal_message_status === 'sent' && (
-                      <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">✓ Sent</span>
+                    {Number(member.remaining_amount) > 0 && openedAlerts.includes(member.id) && (
+                      <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Opened · send in WhatsApp</span>
                     )}
                   </div>
                 </div>

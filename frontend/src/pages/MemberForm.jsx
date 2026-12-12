@@ -1,24 +1,42 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { FaWhatsapp, FaCamera, FaImage } from 'react-icons/fa';
-import axios from '../api/axiosConfig';
+import { FaCamera, FaImage } from 'react-icons/fa';
+import axios, { BACKEND_ASSET_URL } from '../api/axiosConfig';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
 import Alert from '../components/ui/Alert';
-import { buildJoinMessage, buildWhatsAppUrl } from '../utils/whatsappHelpers';
+import ImageCropper from '../components/ui/ImageCropper';
+import { prepareWhatsAppMessage } from '../utils/whatsapp';
+import { createRequestKey } from '../utils/requestKey';
+
+const today = () => new Date().toISOString().slice(0, 10);
+const addDays = (date, days) => {
+  if (!date || !Number.isFinite(Number(days)) || Number(days) < 1) return '';
+  const value = new Date(`${date}T00:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + Number(days) - 1);
+  return value.toISOString().slice(0, 10);
+};
+const daysBetween = (start, end) => {
+  if (!start || !end) return '';
+  const days = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1;
+  return days >= 1 ? days : '';
+};
 
 const initialState = {
   full_name: '',
   mobile_number: '',
-  joining_date: '',
+  joining_date: today(),
+  start_date: today(),
   end_date: '',
+  payment_due_date: '',
   package_id: '',
+  package_name: '',
+  duration_days: 30,
+  membership_amount: 0,
   cash_payment: 0,
   online_payment: 0,
-  remaining_amount: 0,
-  whatsapp_added: 'no',
-  join_message_status: 'pending',
-  renewal_message_status: 'pending',
+  payment_date: today(),
+  payment_purpose: 'membership',
   photo: null,
 };
 
@@ -27,6 +45,8 @@ const MemberForm = ({ mode }) => {
   const { id } = useParams();
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
+  const photoUrlRef = useRef(null);
+  const creationKeyRef = useRef(createRequestKey());
   const [form, setForm] = useState(initialState);
   const [packages, setPackages] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -34,30 +54,38 @@ const MemberForm = ({ mode }) => {
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [createdMember, setCreatedMember] = useState(null);
-  const [sendingWhatsapp, setSendingWhatsapp] = useState(false);
-  const [photoPreview, setPhotoPreview] = useState(null);
+  const [whatsappRetryMember, setWhatsappRetryMember] = useState(null);
+  const [whatsappOpening, setWhatsappOpening] = useState(false);
+  const [photoPreview, setPhotoPreview] = useState('');
+  const [existingPhoto, setExistingPhoto] = useState('');
+  const [cropSource, setCropSource] = useState('');
+
+  useEffect(() => () => {
+    if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
+  }, []);
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [packagesRes, membersRes] = await Promise.all([
+        const [packagesRes, memberRes] = await Promise.all([
           axios.get('/packages'),
-          mode === 'edit' ? axios.get(`/members/${id}`) : Promise.resolve({ data: { data: [] } })
+          mode === 'edit' ? axios.get(`/members/${id}`) : Promise.resolve(null),
         ]);
-
         setPackages(packagesRes.data.data || []);
-
-        if (mode === 'edit') {
-          const selected = membersRes.data.data;
-          if (selected) {
-            setForm({
-              ...selected,
-              photo: null,
-            });
-          }
+        if (mode === 'edit' && memberRes?.data?.data) {
+          const member = memberRes.data.data;
+          setExistingPhoto(member.photo || '');
+          setForm({
+            ...initialState,
+            ...member,
+            package_id: member.package_id || (member.package_name ? 'manual' : ''),
+            start_date: member.start_date || member.joining_date,
+            payment_due_date: member.payment_due_date || member.end_date,
+            photo: null,
+          });
         }
-      } catch (err) {
-        setError('Unable to load form data.');
+      } catch (loadError) {
+        setError(loadError.response?.data?.message || 'Unable to load member form data.');
       } finally {
         setLoading(false);
       }
@@ -65,94 +93,157 @@ const MemberForm = ({ mode }) => {
     fetchData();
   }, [id, mode]);
 
-  const handleChange = (event) => {
-    const { name, value, files } = event.target;
-    if (name === 'photo') {
-      setForm((prev) => ({ ...prev, photo: files?.[0] || null }));
-      // Generate preview
-      if (files?.[0]) {
-        const reader = new FileReader();
-        reader.onload = (e) => setPhotoPreview(e.target.result);
-        reader.readAsDataURL(files[0]);
-      }
-      return;
-    }
-    setForm((prev) => ({ ...prev, [name]: value }));
+  const setPhotoFile = (file) => {
+    if (!file) return;
+    if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current);
+    const previewUrl = URL.createObjectURL(file);
+    photoUrlRef.current = previewUrl;
+    setPhotoPreview(previewUrl);
+    setForm((previous) => ({ ...previous, photo: file }));
   };
 
-  const handleCameraCapture = (event) => {
-    const { files } = event.target;
-    if (files?.[0]) {
-      setForm((prev) => ({ ...prev, photo: files[0] }));
-      const reader = new FileReader();
-      reader.onload = (e) => setPhotoPreview(e.target.result);
-      reader.readAsDataURL(files[0]);
-      setSuccessMessage('Photo captured successfully!');
+  const handlePhotoSelect = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Choose an image file to crop.');
+      return;
     }
+    const source = URL.createObjectURL(file);
+    setCropSource(source);
+  };
+
+  const handleCrop = (blob) => {
+    const file = new File([blob], 'member-photo.jpg', { type: 'image/jpeg' });
+    setPhotoFile(file);
+    URL.revokeObjectURL(cropSource);
+    setCropSource('');
+  };
+
+  const updateDate = (field, value) => {
+    setForm((previous) => {
+      const next = { ...previous, [field]: value };
+      if (field === 'start_date') {
+        next.end_date = addDays(next.start_date, next.duration_days);
+        next.payment_due_date = next.end_date;
+      }
+      if (field === 'end_date') {
+        next.duration_days = daysBetween(next.start_date, value);
+        next.package_id = 'manual';
+        next.payment_due_date = value;
+      }
+      return next;
+    });
+  };
+
+  const handlePackageChange = (event) => {
+    const packageId = event.target.value;
+    const selectedPackage = packages.find((item) => String(item.id) === packageId);
+    if (packageId === 'manual') {
+      setForm((previous) => {
+        const duration = previous.duration_days || 30;
+        const endDate = addDays(previous.start_date, duration);
+        return {
+          ...previous,
+          package_id: 'manual',
+          package_name: '',
+          duration_days: duration,
+          membership_amount: 0,
+          end_date: endDate,
+          payment_due_date: endDate,
+        };
+      });
+      return;
+    }
+    setForm((previous) => ({
+      ...previous,
+      package_id: packageId,
+      package_name: selectedPackage?.name || '',
+      duration_days: selectedPackage?.duration_days || previous.duration_days,
+      membership_amount: selectedPackage ? selectedPackage.price : previous.membership_amount,
+      end_date: selectedPackage ? addDays(previous.start_date, selectedPackage.duration_days) : previous.end_date,
+      payment_due_date: selectedPackage ? addDays(previous.start_date, selectedPackage.duration_days) : previous.payment_due_date,
+    }));
+  };
+
+  const updatePackageDetail = (field, value) => {
+    setForm((previous) => {
+      const next = { ...previous, [field]: value, package_id: 'manual' };
+      if (field === 'duration_days' && Number(value) >= 1) {
+        next.end_date = addDays(next.start_date, value);
+        next.payment_due_date = next.end_date;
+      }
+      return next;
+    });
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     setSaving(true);
     setError('');
+    let messageWindow = null;
+    if (mode === 'create') {
+      messageWindow = window.open('about:blank', '_blank');
+    }
 
     try {
       const payload = new FormData();
       Object.entries(form).forEach(([key, value]) => {
-        if (value !== null) payload.append(key, value);
+        if (value !== null && value !== undefined) payload.append(key, value);
       });
 
+      let member;
       if (mode === 'create') {
-        const response = await axios.post('/members', payload, { headers: { 'Content-Type': 'multipart/form-data' } });
-        setCreatedMember(response.data.data);
-        setSuccessMessage('Member created successfully!');
-      } else {
-        await axios.post(`/members/${id}`, payload, {
-          headers: {
-            'Content-Type': 'multipart/form-data',
-            'X-HTTP-Method-Override': 'PUT',
-          }
+        const response = await axios.post('/members', payload, {
+          headers: { 'Content-Type': 'multipart/form-data', 'Idempotency-Key': creationKeyRef.current },
         });
-        setSuccessMessage('Member updated successfully!');
-        setTimeout(() => navigate('/members'), 1500);
+        member = response.data.data;
+        setCreatedMember(member);
+        if (response.data.duplicate) {
+          if (messageWindow && !messageWindow.closed) messageWindow.close();
+          setWhatsappRetryMember(null);
+          setSuccessMessage('This member was already saved for this request. WhatsApp was not opened again.');
+        } else {
+          try {
+            await prepareWhatsAppMessage(member.id, 'welcome', {}, messageWindow);
+            setWhatsappRetryMember(null);
+            setSuccessMessage('Member saved. WhatsApp opened with the welcome message; review it and press Send there.');
+          } catch (messageError) {
+            setWhatsappRetryMember(member);
+            setSuccessMessage('Member saved, but WhatsApp could not be prepared. Use the button below to retry.');
+            setError(messageError.response?.data?.message || messageError.message);
+          }
+        }
+      } else {
+        const response = await axios.post(`/members/${id}`, payload, {
+          headers: { 'Content-Type': 'multipart/form-data', 'X-HTTP-Method-Override': 'PUT' },
+        });
+        member = response.data.data;
+        setSuccessMessage(response.data.message || 'Member updated successfully.');
+        setTimeout(() => navigate('/members'), 900);
       }
-    } catch (err) {
-      setError(err.response?.data?.message || 'Unable to save member.');
+    } catch (saveError) {
+      if (messageWindow && !messageWindow.closed) messageWindow.close();
+      setError(saveError.response?.data?.message || 'Unable to save member.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSendWhatsAppMessage = async () => {
-    const memberData = createdMember || form;
-    if (!memberData.full_name || !memberData.mobile_number) {
-      setError('Please fill in member name and mobile number.');
-      return;
-    }
-
-    setSendingWhatsapp(true);
+  const retryWelcomeWhatsApp = async () => {
+    if (!whatsappRetryMember) return;
+    setWhatsappOpening(true);
+    setError('');
+    const popup = window.open('', '_blank');
     try {
-      const whatsappUrl = buildWhatsAppUrl(memberData.mobile_number, buildJoinMessage({
-        ...memberData,
-        package_name: memberData.package_name || packages.find((pkg) => String(pkg.id) === String(memberData.package_id))?.name || 'Standard'
-      }));
-      window.open(whatsappUrl, '_blank');
-      setSuccessMessage('WhatsApp opened — please send the welcome message from WhatsApp.');
-      try {
-        if (memberData.id) {
-          await axios.post('/whatsapp', {
-            action: 'send_join_message',
-            member_id: memberData.id
-          });
-        }
-      } catch (e) {
-        console.error('WhatsApp post failed:', e);
-      }
-      setTimeout(() => navigate('/members'), 1500);
-    } catch (err) {
-      setError(err.response?.data?.message || 'Unable to send WhatsApp message.');
+      await prepareWhatsAppMessage(whatsappRetryMember.id, 'welcome', {}, popup);
+      setSuccessMessage('WhatsApp opened with the welcome message. Review it and press Send there.');
+      setWhatsappRetryMember(null);
+    } catch (messageError) {
+      setError(messageError.response?.data?.message || messageError.message || 'Unable to prepare the welcome message.');
     } finally {
-      setSendingWhatsapp(false);
+      setWhatsappOpening(false);
     }
   };
 
@@ -161,168 +252,137 @@ const MemberForm = ({ mode }) => {
   if (createdMember && mode === 'create') {
     return (
       <Layout>
-        <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-soft max-w-md mx-auto mt-20 dark:border-slate-800 dark:bg-slate-950">
-          {successMessage && (
-            <Alert type="success" message={successMessage} onClose={() => setSuccessMessage('')} />
-          )}
-          <div className="text-center mb-6 mt-4">
-            <div className="text-5xl text-sky-600 mb-4 dark:text-orange-400">✓</div>
-            <h2 className="text-3xl font-semibold text-slate-950 dark:text-slate-100">Member Created!</h2>
-            <p className="text-slate-500 mt-2 dark:text-slate-400">Would you like to send a welcome message via WhatsApp?</p>
+        <div className="mx-auto mt-20 max-w-lg rounded-3xl border border-slate-200 bg-white p-8 shadow-soft dark:border-slate-800 dark:bg-slate-950">
+          <Alert type={error ? 'error' : 'success'} message={error || successMessage} onClose={() => { setError(''); setSuccessMessage(''); }} />
+          <div className="mt-4 text-center">
+            <div className="mb-4 text-5xl text-emerald-600">✓</div>
+            <h2 className="text-3xl font-semibold text-slate-950 dark:text-slate-100">Member Created</h2>
+            <p className="mt-2 text-slate-500 dark:text-slate-400">
+              {successMessage || 'The member was saved.'}
+            </p>
+            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">WhatsApp opens a prepared message; it is not delivered until you press Send in WhatsApp.</p>
           </div>
-          <div className="space-y-4">
-            <button
-              onClick={handleSendWhatsAppMessage}
-              disabled={sendingWhatsapp}
-              className="w-full flex items-center justify-center gap-2 rounded-3xl bg-emerald-600 px-6 py-3 text-base font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 transition"
-            >
-              <FaWhatsapp /> {sendingWhatsapp ? 'Sending...' : 'Send WhatsApp Message'}
-            </button>
-            <button
-              onClick={() => navigate('/members')}
-              className="w-full rounded-3xl border border-slate-200 px-6 py-3 text-base font-semibold text-slate-700 hover:bg-slate-100 transition dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-900"
-            >
-              Skip for now
-            </button>
-          </div>
+          {whatsappRetryMember && <button type="button" onClick={retryWelcomeWhatsApp} disabled={whatsappOpening} className="mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-3 font-semibold text-white disabled:opacity-50">
+            {whatsappOpening ? 'Preparing WhatsApp…' : 'Open WhatsApp welcome message'}
+          </button>}
+          <button onClick={() => navigate('/members')} className="mt-6 w-full rounded-2xl bg-sky-600 px-5 py-3 font-semibold text-white hover:bg-sky-700">
+            Back to members
+          </button>
         </div>
       </Layout>
     );
   }
 
+  const photoUrl = photoPreview || (existingPhoto
+    ? `${BACKEND_ASSET_URL.replace(/\/+$/, '')}/${String(existingPhoto).replace(/^\/+/, '')}`
+    : '');
+  const paid = Number(form.cash_payment || 0) + Number(form.online_payment || 0);
+  const due = Math.max(Number(form.membership_amount || 0) - paid, 0);
+
   return (
     <Layout>
-      <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-soft dark:border-slate-800 dark:bg-slate-950">
+      <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-soft dark:border-slate-800 dark:bg-slate-950 md:p-8">
         <div className="mb-6 flex items-center justify-between gap-4">
           <div>
-            <h2 className="text-3xl font-semibold text-slate-950 dark:text-slate-100">{mode === 'create' ? 'Add Member' : 'Edit Member'}</h2>
-            <p className="text-slate-500 dark:text-slate-400">Capture membership details and payment information.</p>
+            <h2 className="text-3xl font-semibold text-slate-950 dark:text-slate-100">{mode === 'create' ? 'Add New Member' : 'Edit Member'}</h2>
+            <p className="mt-2 text-slate-500 dark:text-slate-400">Member details, membership dates, payment status, and cropped photo.</p>
           </div>
-          <button onClick={() => navigate('/members')} className="rounded-full border border-slate-200 px-5 py-3 text-slate-700 hover:bg-slate-100 transition dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-900">
-            Back to list
-          </button>
+          <button type="button" onClick={() => navigate('/members')} className="rounded-full border border-slate-200 px-5 py-3 text-slate-700 dark:border-slate-800 dark:text-slate-200">Back</button>
         </div>
 
-        {/* Alerts */}
-        {successMessage && (
-          <Alert type="success" message={successMessage} onClose={() => setSuccessMessage('')} />
-        )}
-        {error && (
-          <Alert type="error" message={error} onClose={() => setError('')} />
-        )}
+        {successMessage && <Alert type="success" message={successMessage} onClose={() => setSuccessMessage('')} />}
+        {error && <Alert type="error" message={error} onClose={() => setError('')} />}
 
         <form onSubmit={handleSubmit} className="grid gap-6 lg:grid-cols-2">
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Full Name*</label>
-            <input name="full_name" value={form.full_name} onChange={handleChange} required className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Mobile Number*</label>
-            <input name="mobile_number" value={form.mobile_number} onChange={handleChange} required className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Joining Date*</label>
-            <input name="joining_date" type="date" value={form.joining_date} onChange={handleChange} required className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">End Date*</label>
-            <input name="end_date" type="date" value={form.end_date} onChange={handleChange} required className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Package*</label>
-            <select name="package_id" value={form.package_id} onChange={handleChange} required className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20">
-              <option value="">Select package</option>
-              {packages.map((pkg) => (
-                <option key={pkg.id} value={pkg.id}>{pkg.name} - ₹{pkg.price}</option>
-              ))}
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Full name*
+            <input name="full_name" value={form.full_name || ''} onChange={(event) => setForm((previous) => ({ ...previous, full_name: event.target.value }))} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Phone number*
+            <input name="mobile_number" type="tel" value={form.mobile_number || ''} onChange={(event) => setForm((previous) => ({ ...previous, mobile_number: event.target.value }))} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Joining date*
+            <input name="joining_date" type="date" value={form.joining_date || ''} onChange={(event) => updateDate('joining_date', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Membership starting date*
+            <input name="start_date" type="date" value={form.start_date || ''} onChange={(event) => updateDate('start_date', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Package*
+            <select name="package_id" value={form.package_id || ''} onChange={handlePackageChange} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white">
+              <option value="manual">Manual / Custom Package</option>
+              {packages.map((item) => <option key={item.id} value={item.id}>{item.name} · ₹{item.price} · {item.duration_days} days</option>)}
             </select>
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Package name*
+            <input name="package_name" value={form.package_name || ''} onChange={(event) => updatePackageDetail('package_name', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Package duration / validity (days)*
+            <input name="duration_days" type="number" min="1" step="1" value={form.duration_days ?? ''} onChange={(event) => updatePackageDetail('duration_days', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Membership ending date*
+            <input name="end_date" type="date" value={form.end_date || ''} onChange={(event) => updateDate('end_date', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Payment due date
+            <input name="payment_due_date" type="date" value={form.payment_due_date || ''} onChange={(event) => setForm((previous) => ({ ...previous, payment_due_date: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Membership amount (₹)
+            <input name="membership_amount" type="number" min="0" step="0.01" value={form.membership_amount ?? 0} onChange={(event) => updatePackageDetail('membership_amount', event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Payment purpose
+            <select name="payment_purpose" value={form.payment_purpose || 'membership'} onChange={(event) => setForm((previous) => ({ ...previous, payment_purpose: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white">
+              <option value="joining_fee">Joining Fee</option><option value="membership">Membership</option><option value="other">Other</option>
+            </select>
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Payment received date
+            <input name="payment_date" type="date" value={form.payment_date || today()} onChange={(event) => setForm((previous) => ({ ...previous, payment_date: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Cash paid (₹)
+            <input name="cash_payment" type="number" min="0" step="0.01" value={form.cash_payment ?? 0} onChange={(event) => setForm((previous) => ({ ...previous, cash_payment: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Online paid (₹)
+            <input name="online_payment" type="number" min="0" step="0.01" value={form.online_payment ?? 0} onChange={(event) => setForm((previous) => ({ ...previous, online_payment: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <div className="rounded-2xl bg-slate-50 p-4 text-sm dark:bg-slate-900">
+            <div className="flex justify-between"><span>Total paid</span><strong>₹{paid.toFixed(2)}</strong></div>
+            <div className="mt-2 flex justify-between text-red-600"><span>Outstanding</span><strong>₹{due.toFixed(2)}</strong></div>
+            <div className="mt-2 flex justify-between"><span>Validity</span><strong>{form.start_date && form.end_date ? `${Math.max(Math.round((new Date(`${form.end_date}T00:00:00Z`) - new Date(`${form.start_date}T00:00:00Z`)) / 86400000) + 1, 0)} days` : '—'}</strong></div>
           </div>
-
-          {/* Photo Upload Section */}
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Member Photo</label>
-            <div className="relative">
-              <input
-                ref={fileInputRef}
-                name="photo"
-                type="file"
-                accept="image/*"
-                onChange={handleChange}
-                className="hidden"
-              />
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleCameraCapture}
-                className="hidden"
-              />
+          <div className="lg:col-span-2 rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+              <div>
+                <p className="font-medium text-slate-900 dark:text-white">Member photo</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">Upload or capture an image, adjust the crop and zoom, then save.</p>
+              </div>
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex-1 flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-700 hover:bg-slate-100 transition dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                >
-                  <FaImage /> Choose Photo
-                </button>
-                <button
-                  type="button"
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="flex items-center justify-center rounded-2xl bg-sky-500 px-4 py-3 text-white hover:bg-sky-400 transition dark:bg-orange-500 dark:hover:bg-orange-400"
-                  title="Capture photo with camera"
-                >
-                  <FaCamera />
-                </button>
+                <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={handlePhotoSelect} className="hidden" />
+                <input ref={cameraInputRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={handlePhotoSelect} className="hidden" />
+                <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-xl border border-slate-300 px-4 py-2 text-sm dark:border-slate-700"><FaImage className="mr-2 inline" />Choose photo</button>
+                <button type="button" onClick={() => cameraInputRef.current?.click()} className="rounded-xl border border-slate-300 px-4 py-2 text-sm dark:border-slate-700"><FaCamera /></button>
               </div>
             </div>
-            {photoPreview && (
-              <div className="mt-3 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-900">
-                <img src={photoPreview} alt="Preview" className="w-full h-48 object-cover" />
-              </div>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Cash Payment</label>
-            <input name="cash_payment" type="number" value={form.cash_payment} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Online Payment</label>
-            <input name="online_payment" type="number" value={form.online_payment} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Remaining Amount</label>
-            <input name="remaining_amount" type="number" value={form.remaining_amount} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">WhatsApp Added</label>
-            <select name="whatsapp_added" value={form.whatsapp_added} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20">
-              <option value="yes">Yes</option>
-              <option value="no">No</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Join Message Status</label>
-            <select name="join_message_status" value={form.join_message_status} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20">
-              <option value="pending">Pending</option>
-              <option value="sent">Sent</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Renewal Message Status</label>
-            <select name="renewal_message_status" value={form.renewal_message_status} onChange={handleChange} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20">
-              <option value="pending">Pending</option>
-              <option value="sent">Sent</option>
-            </select>
+            {photoUrl && <img src={photoUrl} alt="Member crop preview" className="mt-4 h-40 w-40 rounded-2xl object-cover" />}
           </div>
           <div className="lg:col-span-2">
-            <button type="submit" disabled={saving} className="w-full rounded-3xl bg-sky-500 px-6 py-3 text-base font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50 dark:bg-orange-500 dark:hover:bg-orange-400">
-              {saving ? 'Saving...' : mode === 'create' ? 'Create Member' : 'Update Member'}
+            <button type="submit" disabled={saving} className="w-full rounded-3xl bg-sky-600 px-6 py-3 font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
+              {saving ? 'Saving…' : mode === 'create' ? 'Save member' : 'Save member changes'}
             </button>
           </div>
         </form>
       </div>
+      {cropSource && <ImageCropper imageUrl={cropSource} onCancel={() => { URL.revokeObjectURL(cropSource); setCropSource(''); }} onCrop={handleCrop} />}
     </Layout>
   );
 };

@@ -2,6 +2,9 @@
 
 function jwtEncode($payload) {
     $config = include __DIR__ . '/../config/jwt.php';
+    if ($config['secret'] === '') {
+        responseJson(['success' => false, 'message' => 'JWT_SECRET is not configured.'], 500);
+    }
     $header = ['typ' => 'JWT', 'alg' => 'HS256'];
     $payload = array_merge($payload, [
         'iss' => $config['issuer'],
@@ -18,13 +21,16 @@ function jwtEncode($payload) {
 
 function jwtDecode($token) {
     $config = include __DIR__ . '/../config/jwt.php';
+    if ($config['secret'] === '') {
+        responseJson(['success' => false, 'message' => 'JWT_SECRET is not configured.'], 500);
+    }
     $parts = explode('.', $token);
     if (count($parts) !== 3) return null;
     [$header, $payload, $signature] = $parts;
     $expected = base64UrlEncode(hash_hmac('sha256', "$header.$payload", $config['secret'], true));
     if (!hash_equals($expected, $signature)) return null;
     $decoded = json_decode(base64UrlDecode($payload), true);
-    if (!$decoded || ($decoded['exp'] ?? 0) < time()) return null;
+    if (!$decoded || ($decoded['iss'] ?? null) !== $config['issuer'] || ($decoded['exp'] ?? 0) <= time()) return null;
     return $decoded;
 }
 

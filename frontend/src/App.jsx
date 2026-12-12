@@ -9,6 +9,7 @@ import Expenses from './pages/Expenses';
 import Packages from './pages/Packages';
 import Reports from './pages/Reports';
 import Settings from './pages/Settings';
+import PendingPayments from './pages/PendingPayments';
 import NotFound from './pages/NotFound';
 import PrivateRoute from './auth/PrivateRoute';
 
@@ -20,6 +21,7 @@ function App() {
         <Route path="/" element={<PrivateRoute><Dashboard /></PrivateRoute>} />
         <Route path="/members" element={<PrivateRoute><Members /></PrivateRoute>} />
         <Route path="/members/new" element={<PrivateRoute><MemberForm mode="create" /></PrivateRoute>} />
+        <Route path="/payments/pending" element={<PrivateRoute><PendingPayments /></PrivateRoute>} />
         <Route path="/members/edit/:id" element={<PrivateRoute><MemberForm mode="edit" /></PrivateRoute>} />
         <Route path="/payments" element={<PrivateRoute><Payments /></PrivateRoute>} />
         <Route path="/renewals" element={<PrivateRoute><Renewals /></PrivateRoute>} />

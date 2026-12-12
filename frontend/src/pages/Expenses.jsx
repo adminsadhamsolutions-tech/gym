@@ -3,6 +3,7 @@ import { FaPlus, FaSearch, FaTrashAlt, FaDownload, FaFileExcel } from 'react-ico
 import axios from '../api/axiosConfig';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
+import Pagination from '../components/ui/Pagination';
 
 const Expenses = () => {
   const [expenses, setExpenses] = useState([]);
@@ -12,6 +13,9 @@ const Expenses = () => {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [filterMonth, setFilterMonth] = useState(new Date().toISOString().split('-').slice(0, 2).join('-'));
+  const [sortBy, setSortBy] = useState('date');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const categories = ['Rent', 'Utilities', 'Equipment', 'Maintenance', 'Staff Salary', 'Marketing', 'Insurance', 'Other'];
 
@@ -37,8 +41,13 @@ const Expenses = () => {
         value?.toLowerCase().includes(search.toLowerCase())
       );
       return matchesSearch && expenseMonth === filterMonth;
-    });
-  }, [expenses, search, filterMonth]);
+    }).sort((left, right) => sortBy === 'amount'
+      ? Number(right.amount) - Number(left.amount)
+      : String(right.date).localeCompare(String(left.date)));
+  }, [expenses, search, filterMonth, sortBy]);
+
+  useEffect(() => setPage(1), [search, filterMonth, sortBy]);
+  const visibleExpenses = filteredExpenses.slice((page - 1) * pageSize, page * pageSize);
 
   const totalExpenses = useMemo(() => {
     return filteredExpenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
@@ -121,6 +130,7 @@ const Expenses = () => {
             placeholder="Description"
             className="rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
           />
+          <select value={sortBy} onChange={(event) => setSortBy(event.target.value)} className="rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" aria-label="Sort expenses"><option value="date">Newest date</option><option value="amount">Highest amount</option></select>
           <input
             type="number"
             min="0"
@@ -213,7 +223,7 @@ const Expenses = () => {
                 </td>
               </tr>
             )}
-            {filteredExpenses.map((expense) => (
+            {visibleExpenses.map((expense) => (
               <tr key={expense.id}>
                 <td className="px-6 py-4">{new Date(expense.date).toLocaleDateString()}</td>
                 <td className="px-6 py-4 font-semibold">{expense.category}</td>
@@ -231,6 +241,7 @@ const Expenses = () => {
             ))}
           </tbody>
         </table>
+        <Pagination page={page} pageSize={pageSize} total={filteredExpenses.length} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
       </div>
     </Layout>
   );

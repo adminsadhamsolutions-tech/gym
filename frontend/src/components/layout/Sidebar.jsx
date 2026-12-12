@@ -2,7 +2,9 @@ import { NavLink } from 'react-router-dom';
 import {
   FaChartLine,
   FaUsers,
+  FaUserPlus,
   FaWallet,
+  FaExclamationCircle,
   FaBoxOpen,
   FaFileAlt,
   FaCog,
@@ -15,8 +17,10 @@ import { BACKEND_ASSET_URL } from '../../api/axiosConfig';
 const navItems = [
   { label: 'Dashboard', path: '/', icon: FaChartLine },
   { label: 'Members', path: '/members', icon: FaUsers },
+  { label: 'Add New Member', path: '/members/new', icon: FaUserPlus },
   { label: 'Renewals', path: '/renewals', icon: FaSync },
   { label: 'Payments', path: '/payments', icon: FaWallet },
+  { label: 'Pending Payments', path: '/payments/pending', icon: FaExclamationCircle },
   { label: 'Expenses', path: '/expenses', icon: FaReceipt },
   { label: 'Packages', path: '/packages', icon: FaBoxOpen },
   { label: 'Reports', path: '/reports', icon: FaFileAlt },
@@ -89,6 +93,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
                 <NavLink
                   key={item.path}
                   to={item.path}
+                  end={item.path === '/' || item.path === '/members'}
                   onClick={() => setSidebarOpen(false)}
                   className={({ isActive }) =>
                     `group flex items-center gap-4 rounded-2xl px-4 py-3 text-sm font-medium transition-all duration-200 ${

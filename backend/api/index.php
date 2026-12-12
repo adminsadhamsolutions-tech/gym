@@ -16,7 +16,7 @@ if (!empty($segments) && $segments[0] === 'api') {
 header('Content-Type: application/json; charset=UTF-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, Idempotency-Key, X-HTTP-Method-Override');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -47,6 +47,9 @@ switch ($resource) {
         break;
     case 'expenses':
         require_once __DIR__ . '/expenses.php';
+        break;
+    case 'settings':
+        require_once __DIR__ . '/settings.php';
         break;
     default:
         responseJson(['success' => false, 'message' => 'Endpoint not found'], 404);
