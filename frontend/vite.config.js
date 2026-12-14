@@ -7,12 +7,12 @@ export default defineConfig({
     port: 4173,
     proxy: {
       '/api': {
-        target: 'https://orienfitness.in:8000',
+        target: 'https://orienfitness.in:',
         changeOrigin: true,
         secure: false,
       },
       '/uploads': {
-        target: 'https://orienfitness.in:8000',
+        target: 'https://orienfitness.in:',
         changeOrigin: true,
         secure: false,
       },

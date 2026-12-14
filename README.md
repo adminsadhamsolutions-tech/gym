@@ -58,10 +58,10 @@ From PowerShell:
 
 ```powershell
 cd C:\xampp\htdocs\gym\backend
-php -S localhost:8000 router.php
+php -S localhost: router.php
 ```
 
-Keep this terminal open. The API is available at `https://orienfitness.in:8000/api`.
+Keep this terminal open. The API is available at `https://orienfitness.in:/api`.
 
 ### 4. Start the frontend
 
