@@ -61,7 +61,7 @@ cd C:\xampp\htdocs\gym\backend
 php -S localhost:8000 router.php
 ```
 
-Keep this terminal open. The API is available at `http://localhost:8000/api`.
+Keep this terminal open. The API is available at `https://orienfitness.in:8000/api`.
 
 ### 4. Start the frontend
 
@@ -73,7 +73,7 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL shown in the terminal (normally `http://localhost:4173`). The Vite development proxy sends `/api` and `/uploads` requests to the PHP server. For local development, set `VITE_API_BASE_URL=/api` in `frontend\.env`; leave the backend asset URL empty to use the local upload proxy. Restart Vite after changing environment values.
+Open the Vite URL shown in the terminal (normally `https://orienfitness.in:4173`). The Vite development proxy sends `/api` and `/uploads` requests to the PHP server. For local development, set `VITE_API_BASE_URL=/api` in `frontend\.env`; leave the backend asset URL empty to use the local upload proxy. Restart Vite after changing environment values.
 
 To create that local frontend file from the example, run `Copy-Item frontend\.env.example frontend\.env` from the repository root, then verify the API URL remains `/api`.
 
