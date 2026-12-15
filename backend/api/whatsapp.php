@@ -28,7 +28,7 @@ if (!ctype_digit((string)$memberId)) responseJson(['success' => false, 'message'
 $stmt = $pdo->prepare('SELECT m.*, COALESCE(m.start_date, m.joining_date) AS current_start_date,
                               COALESCE(m.membership_amount, p.price, 0) AS current_membership_amount,
                               COALESCE(m.package_name_snapshot, p.name) AS package_name,
-                              GREATEST(COALESCE(m.membership_amount, p.price, 0) - m.cash_payment - m.online_payment, 0) AS current_due
+                              COALESCE(m.remaining_amount, GREATEST(COALESCE(m.membership_amount, p.price, 0) - m.cash_payment - m.online_payment, 0)) AS current_due
                        FROM members m LEFT JOIN packages p ON p.id = m.package_id
                        WHERE m.id = :id AND m.deleted_at IS NULL');
 $stmt->execute(['id' => $memberId]);

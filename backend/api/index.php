@@ -1,5 +1,11 @@
 <?php
 
+require_once __DIR__ . '/../helpers/errorLogger.php';
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+set_exception_handler('handleApiUncaughtException');
+register_shutdown_function('logApiFatalShutdown');
+
 require_once __DIR__ . '/../helpers/response.php';
 require_once __DIR__ . '/../helpers/jwt_helper.php';
 require_once __DIR__ . '/../helpers/authMiddleware.php';

@@ -7,14 +7,15 @@ if (PHP_SAPI !== 'cli') {
 
 require_once __DIR__ . '/../../backend/config/database.php';
 
-if ($dbName !== 'gym_erp') {
-    throw new RuntimeException('Refusing to migrate a database other than gym_erp.');
-}
-
 $resolvedHost = gethostbyname($dbHost);
-if (!in_array(strtolower($dbHost), ['localhost', '127.0.0.1', '::1'], true) &&
-    $resolvedHost !== '127.0.0.1') {
-    throw new RuntimeException('Refusing to migrate a non-local database host.');
+$isLocalHost = in_array(strtolower($dbHost), ['localhost', '127.0.0.1', '::1'], true) ||
+    $resolvedHost === '127.0.0.1';
+$isLocalTarget = $dbName === 'gym_erp' && $isLocalHost;
+$isConfirmedHostingerTarget = $dbName === 'u663442222_gymapi' &&
+    getenv('GYM_ERP_CONFIRM_DATABASE') === 'u663442222_gymapi' &&
+    $isLocalHost;
+if (!$isLocalTarget && !$isConfirmedHostingerTarget) {
+    throw new RuntimeException('Refusing this migration target. Local runs require gym_erp; Hostinger runs require explicit confirmation of u663442222_gymapi and a localhost database host.');
 }
 
 function paymentMigrationTableExists(PDO $pdo, $table) {
@@ -101,5 +102,5 @@ $stmt->execute(['migration' => $migrationName]);
 
 $summary = $pdo->query('SELECT COUNT(*) AS payment_count, COALESCE(SUM(amount), 0) AS payment_amount
                         FROM payments')->fetch();
-echo 'Payment tracking migration applied to local database ' . $dbName . ".\n";
+echo 'Payment tracking migration applied to database ' . $dbName . ".\n";
 echo 'Payment rows preserved: ' . (int)$summary['payment_count'] . '; recorded amount total: ' . $summary['payment_amount'] . ".\n";

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../helpers/errorLogger.php';
 require_once __DIR__ . '/env.php';
 
 $dbHost = appEnv('DB_HOST', '127.0.0.1');
@@ -12,6 +13,7 @@ try {
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
 } catch (PDOException $exception) {
+    logServerThrowable($exception, 'Database connection failed');
     http_response_code(500);
     echo json_encode(['success' => false, 'message' => 'Database connection failed.']);
     exit;

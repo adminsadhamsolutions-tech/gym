@@ -29,6 +29,9 @@ function memberRows($pdo, $id = null) {
     $paymentDueDate = isset($columns['payment_due_date'])
         ? 'COALESCE(m.payment_due_date, m.end_date)'
         : 'm.end_date';
+    $remainingAmount = isset($columns['remaining_amount'])
+        ? 'COALESCE(m.remaining_amount, GREATEST((' . $membershipAmount . ') - m.cash_payment - m.online_payment, 0))'
+        : 'GREATEST((' . $membershipAmount . ') - m.cash_payment - m.online_payment, 0)';
     $notArchived = isset($columns['deleted_at']) ? 'm.deleted_at IS NULL' : '1 = 1';
 
     $sql = 'SELECT m.id, m.full_name, m.mobile_number, m.joining_date,
@@ -41,9 +44,9 @@ function memberRows($pdo, $id = null) {
                    COALESCE(m.package_name_snapshot, p.name) AS package_name,
                    COALESCE(m.duration_days_snapshot, p.duration_days) AS duration_days,
                    (m.cash_payment + m.online_payment) AS paid_amount,
-                   GREATEST((' . $membershipAmount . ') - m.cash_payment - m.online_payment, 0) AS remaining_amount,
+                   ' . $remainingAmount . ' AS remaining_amount,
                    CASE
-                     WHEN m.cash_payment + m.online_payment >= (' . $membershipAmount . ') THEN "paid"
+                     WHEN (' . $remainingAmount . ') <= 0 THEN "paid"
                      WHEN m.cash_payment + m.online_payment > 0 THEN "partially_paid"
                      ELSE "unpaid"
                    END AS payment_status
@@ -135,8 +138,10 @@ if ($method === 'POST' || $method === 'PUT') {
         responseJson(['success' => false, 'message' => 'Member name and phone number are required.'], 422);
     }
 
-    $joiningDate = memberDate($data['joining_date'] ?? '', 'Joining date');
-    $startDate = memberDate($data['start_date'] ?? $joiningDate, 'Starting date');
+    $startDate = memberDate($data['start_date'] ?? ($data['joining_date'] ?? ''), 'Starting date');
+    $joiningDate = !empty($data['joining_date'])
+        ? memberDate($data['joining_date'], 'Joining date')
+        : $startDate;
     $endDate = memberDate($data['end_date'] ?? '', 'Ending date');
     if ($endDate < $startDate) {
         responseJson(['success' => false, 'message' => 'Ending date cannot be before starting date.'], 422);
@@ -178,11 +183,15 @@ if ($method === 'POST' || $method === 'PUT') {
         responseJson(['success' => false, 'message' => 'Paid amount cannot exceed the membership amount.'], 422);
     }
     $remainingAmount = max(round((float)$membershipAmount - $cashPayment - $onlinePayment, 2), 0);
-    $paymentDate = !empty($data['payment_date']) ? memberDate($data['payment_date'], 'Payment date') : date('Y-m-d');
-    $paymentPurpose = $data['payment_purpose'] ?? 'membership';
-    if (!in_array($paymentPurpose, ['joining_fee', 'membership', 'renewal', 'other'], true)) {
-        responseJson(['success' => false, 'message' => 'Select a valid payment purpose.'], 422);
+    if (array_key_exists('due_amount', $data) || array_key_exists('remaining_amount', $data)) {
+        $dueAmountValue = $data['due_amount'] ?? $data['remaining_amount'];
+        if (!is_numeric($dueAmountValue) || (float)$dueAmountValue < 0) {
+            responseJson(['success' => false, 'message' => 'Due amount must be zero or greater.'], 422);
+        }
+        $remainingAmount = round((float)$dueAmountValue, 2);
     }
+    $paymentDate = !empty($data['payment_date']) ? memberDate($data['payment_date'], 'Payment date') : date('Y-m-d');
+    $paymentPurpose = 'membership';
     $photoPath = handleFileUpload('photo', $current['photo'] ?? null);
 
     try {
@@ -252,6 +261,7 @@ if ($method === 'POST' || $method === 'PUT') {
             $stmt->execute(['key' => $creationKey]);
             $previous = $stmt->fetch();
             if ($previous && $previous['deleted_at'] === null) {
+                logServerThrowable($exception, 'Duplicate member creation request reconciled');
                 responseJson(['success' => true, 'duplicate' => true, 'message' => 'Member already created for this request.', 'data' => memberRows($pdo, (int)$previous['id'])]);
             }
         }

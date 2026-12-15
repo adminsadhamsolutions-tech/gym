@@ -30,13 +30,13 @@ if ($method === 'GET') {
         $sql = 'SELECT m.id AS member_id, m.full_name, m.mobile_number,
                        COALESCE(m.package_name_snapshot, p.name) AS package_name,
                        m.membership_amount, (m.cash_payment + m.online_payment) AS paid_amount,
-                       GREATEST(m.membership_amount - m.cash_payment - m.online_payment, 0) AS remaining_amount,
+                       COALESCE(m.remaining_amount, GREATEST(m.membership_amount - m.cash_payment - m.online_payment, 0)) AS remaining_amount,
                        m.payment_due_date, m.start_date, m.end_date,
-                       CASE WHEN m.cash_payment + m.online_payment >= m.membership_amount THEN "paid"
+                       CASE WHEN COALESCE(m.remaining_amount, GREATEST(m.membership_amount - m.cash_payment - m.online_payment, 0)) <= 0 THEN "paid"
                             WHEN m.cash_payment + m.online_payment > 0 THEN "partially_paid"
                             ELSE "unpaid" END AS payment_status
                 FROM members m LEFT JOIN packages p ON p.id = m.package_id
-                WHERE m.deleted_at IS NULL AND m.membership_amount > m.cash_payment + m.online_payment';
+                WHERE m.deleted_at IS NULL AND COALESCE(m.remaining_amount, GREATEST(m.membership_amount - m.cash_payment - m.online_payment, 0)) > 0';
         $params = [];
         if (!empty($_GET['from'])) {
             $dateFrom = DateTime::createFromFormat('!Y-m-d', (string)$_GET['from']);
@@ -90,8 +90,8 @@ if ($method === 'GET') {
                    ' . $memberPackageName . ' AS package_name, ' . $membershipAmount . ' AS membership_amount,
                    m.cash_payment AS cash_received, m.online_payment AS online_received,
                    (m.cash_payment + m.online_payment) AS total_paid,
-                   GREATEST(' . $membershipAmount . ' - m.cash_payment - m.online_payment, 0) AS outstanding_amount,
-                   CASE WHEN m.cash_payment + m.online_payment >= ' . $membershipAmount . ' THEN "paid"
+                   COALESCE(m.remaining_amount, GREATEST(' . $membershipAmount . ' - m.cash_payment - m.online_payment, 0)) AS outstanding_amount,
+                   CASE WHEN COALESCE(m.remaining_amount, GREATEST(' . $membershipAmount . ' - m.cash_payment - m.online_payment, 0)) <= 0 THEN "paid"
                         WHEN m.cash_payment + m.online_payment > 0 THEN "partially_paid"
                         ELSE "unpaid" END AS payment_status
             FROM payments pay
@@ -102,7 +102,10 @@ if ($method === 'GET') {
         $sql .= ' WHERE pay.member_id = :member_id';
         $params['member_id'] = $id;
     }
-    $sql .= ' ORDER BY pay.transaction_date DESC, pay.created_at DESC, pay.id DESC';
+    $sortOrder = isset($paymentColumns['transaction_date'])
+        ? 'pay.transaction_date DESC, pay.created_at DESC'
+        : 'pay.created_at DESC';
+    $sql .= ' ORDER BY ' . $sortOrder . ', pay.id DESC';
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
     responseJson(['success' => true, 'data' => $stmt->fetchAll()]);
@@ -252,6 +255,7 @@ if ($method === 'POST') {
                 if ((int)$existingPayment['member_id'] !== (int)$memberId) {
                     responseJson(['success' => false, 'message' => 'This payment request key has already been used for another member.'], 409);
                 }
+                logServerThrowable($exception, 'Duplicate payment request reconciled');
                 responseJson(['success' => true, 'duplicate' => true, 'message' => 'This payment was already recorded.', 'data' => ['id' => $existingPayment['id'], 'payment_group_key' => $paymentGroupKey]]);
             }
         }

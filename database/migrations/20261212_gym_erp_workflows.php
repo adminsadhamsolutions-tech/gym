@@ -7,14 +7,15 @@ if (PHP_SAPI !== 'cli') {
 
 require_once __DIR__ . '/../../backend/config/database.php';
 
-if ($dbName !== 'gym_erp') {
-    throw new RuntimeException('Refusing to migrate a database other than gym_erp.');
-}
-
 $resolvedHost = gethostbyname($dbHost);
-if (!in_array(strtolower($dbHost), ['localhost', '127.0.0.1', '::1'], true) &&
-    $resolvedHost !== '127.0.0.1') {
-    throw new RuntimeException('Refusing to migrate a non-local database host.');
+$isLocalHost = in_array(strtolower($dbHost), ['localhost', '127.0.0.1', '::1'], true) ||
+    $resolvedHost === '127.0.0.1';
+$isLocalTarget = $dbName === 'gym_erp' && $isLocalHost;
+$isConfirmedHostingerTarget = $dbName === 'u663442222_gymapi' &&
+    getenv('GYM_ERP_CONFIRM_DATABASE') === 'u663442222_gymapi' &&
+    $isLocalHost;
+if (!$isLocalTarget && !$isConfirmedHostingerTarget) {
+    throw new RuntimeException('Refusing this migration target. Local runs require gym_erp; Hostinger runs require explicit confirmation of u663442222_gymapi and a localhost database host.');
 }
 
 function migrationTableExists(PDO $pdo, $table) {
@@ -191,7 +192,7 @@ $baseline = $pdo->query('SELECT COUNT(*) AS member_count, SUM(cash_payment) AS c
 $paymentCount = (int)$pdo->query('SELECT COUNT(*) FROM payments')->fetchColumn();
 $legacyCount = (int)$pdo->query('SELECT COUNT(*) FROM payments WHERE source = "legacy_balance"')->fetchColumn();
 
-echo 'Migration applied to local database ' . $dbName . ".\n";
+echo 'Migration applied to database ' . $dbName . ".\n";
 echo 'Members: ' . (int)$baseline['member_count'] . "; cash: " . $baseline['cash_total'] .
     "; online: " . $baseline['online_total'] . "; outstanding: " . $baseline['due_total'] . ".\n";
 echo 'Payment rows: ' . $paymentCount . "; legacy balance rows (unknown transaction date): " . $legacyCount . ".\n";

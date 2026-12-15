@@ -17,13 +17,20 @@ function renewalDate($value, $field) {
 
 if ($method === 'GET') {
     if (($_GET['view'] ?? '') === 'due') {
+        $memberColumns = array_fill_keys($pdo->query('SHOW COLUMNS FROM members')->fetchAll(PDO::FETCH_COLUMN, 0), true);
+        $packageName = isset($memberColumns['package_name_snapshot'])
+            ? 'COALESCE(m.package_name_snapshot, p.name)'
+            : 'p.name';
+        $durationDays = isset($memberColumns['duration_days_snapshot'])
+            ? 'COALESCE(m.duration_days_snapshot, p.duration_days)'
+            : 'p.duration_days';
         $sql = 'SELECT m.id AS member_id, m.full_name, m.mobile_number,
-                       COALESCE(m.package_name_snapshot, p.name) AS package_name,
+                       ' . $packageName . ' AS package_name,
                        m.start_date, m.joining_date, m.end_date,
-                       COALESCE(m.duration_days_snapshot, p.duration_days) AS duration_days,
+                       ' . $durationDays . ' AS duration_days,
                        m.end_date AS renewal_date, COALESCE(m.membership_amount, p.price, 0) AS amount,
-                       GREATEST(COALESCE(m.membership_amount, p.price, 0) - m.cash_payment - m.online_payment, 0) AS remaining_amount,
-                       CASE WHEN m.cash_payment + m.online_payment >= COALESCE(m.membership_amount, p.price, 0) THEN "paid"
+                       COALESCE(m.remaining_amount, GREATEST(COALESCE(m.membership_amount, p.price, 0) - m.cash_payment - m.online_payment, 0)) AS remaining_amount,
+                       CASE WHEN COALESCE(m.remaining_amount, GREATEST(COALESCE(m.membership_amount, p.price, 0) - m.cash_payment - m.online_payment, 0)) <= 0 THEN "paid"
                             WHEN m.cash_payment + m.online_payment > 0 THEN "partially_paid"
                             ELSE "unpaid" END AS payment_status,
                        CASE WHEN m.end_date < CURRENT_DATE() THEN "overdue"
@@ -63,9 +70,13 @@ if ($method === 'GET') {
         responseJson(['success' => true, 'data' => $stmt->fetchAll()]);
     }
 
+    $renewalColumns = array_fill_keys($pdo->query('SHOW COLUMNS FROM renewals')->fetchAll(PDO::FETCH_COLUMN, 0), true);
+    $renewalPackageName = isset($renewalColumns['package_name_snapshot'])
+        ? 'COALESCE(r.package_name_snapshot, p.name)'
+        : 'p.name';
     $sql = 'SELECT r.id, r.member_id, r.package_id, r.start_date, r.old_end_date, r.new_end_date,
                    r.duration_days, r.membership_amount, r.amount, r.renewal_date, r.notes,
-                   m.full_name, m.mobile_number, COALESCE(r.package_name_snapshot, p.name) AS package_name,
+                   m.full_name, m.mobile_number, ' . $renewalPackageName . ' AS package_name,
                    CASE WHEN r.id = (SELECT MAX(r2.id) FROM renewals r2 WHERE r2.member_id = r.member_id)
                         THEN 1 ELSE 0 END AS is_latest,
                    CASE WHEN r.membership_amount IS NULL THEN "not recorded"
@@ -353,6 +364,7 @@ if ($method === 'POST') {
             $stmt->execute(['key' => $idempotencyKey]);
             $existingRenewal = $stmt->fetch();
             if ($existingRenewal) {
+                logServerThrowable($exception, 'Duplicate renewal request reconciled');
                 responseJson([
                     'success' => true,
                     'duplicate' => true,

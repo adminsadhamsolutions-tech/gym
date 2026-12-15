@@ -41,14 +41,21 @@ The login credentials are not seeded or hardcoded; create the admin record expli
 
 ### 2. Upgrade an existing database
 
-Back up the existing local `gym_erp` database first, then run the idempotent migration runner from the repository root:
+Back up the database first, then run the idempotent PHP migrations from the repository root in this order:
 
 ```powershell
 php database\migrations\20261212_gym_erp_workflows.php
 php database\migrations\20261212_gym_erp_payment_tracking.php
 ```
 
-The runner refuses non-local hosts and databases other than `gym_erp`. It creates missing renewal, expense, and message-template tables; adds only missing columns and indexes; preserves existing members, packages, payments, and photos; and records completion in `schema_migrations`. Genuine legacy cash/online balances are copied as clearly labelled `legacy_balance` entries with an unknown transaction date. They are never assigned an invented transaction date or added to the member's balance a second time. Date-filtered collection reports exclude those undated entries and show their total separately. Keep the pre-migration backup until you have verified the migrated application.
+Local runs target only `gym_erp`. For the configured Hostinger database `u663442222_gymapi`, the existing scripts require the one-command confirmation `GYM_ERP_CONFIRM_DATABASE=u663442222_gymapi` and a database host resolving to localhost. Run the scripts through SSH/PHP CLI from the deployed project root, after taking and verifying a production backup:
+
+```sh
+GYM_ERP_CONFIRM_DATABASE=u663442222_gymapi php database/migrations/20261212_gym_erp_workflows.php
+GYM_ERP_CONFIRM_DATABASE=u663442222_gymapi php database/migrations/20261212_gym_erp_payment_tracking.php
+```
+
+The workflow migration creates missing renewal, expense, and message-template tables; adds missing columns/indexes/foreign keys; fills certain NULL/zero member fields; fills missing recorded-payment dates from each row's `created_at`; and inserts idempotently keyed legacy-balance payment rows from the member cash/online totals. The payment-tracking migration adds package/payment metadata columns and indexes, then backfills metadata on existing payment rows. Neither migration drops or truncates tables, resets IDs, or overwrites payment amounts, but both do write data as described. Review and approve those backfills before running; keep the backup until row counts and balances are verified. Each script records its migration name in `schema_migrations` only after completing its work.
 
 The payment-tracking migration adds member/renewal package snapshots and payment purpose, split-payment grouping, total-amount, and due-date fields. Back up `gym_erp` before running it. It does not create payment transactions or change existing amounts/dates; existing rows receive descriptive metadata while retaining their actual dates (including unknown legacy dates).
 
