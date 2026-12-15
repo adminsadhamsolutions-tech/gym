@@ -25,10 +25,10 @@ const daysBetween = (start, end) => {
 const initialState = {
   full_name: '',
   mobile_number: '',
-  joining_date: today(),
   start_date: today(),
   end_date: '',
   payment_due_date: '',
+  due_amount: 0,
   package_id: '',
   package_name: '',
   duration_days: 30,
@@ -36,7 +36,6 @@ const initialState = {
   cash_payment: 0,
   online_payment: 0,
   payment_date: today(),
-  payment_purpose: 'membership',
   photo: null,
 };
 
@@ -80,7 +79,9 @@ const MemberForm = ({ mode }) => {
             ...member,
             package_id: member.package_id || (member.package_name ? 'manual' : ''),
             start_date: member.start_date || member.joining_date,
+            end_date: member.end_date || '',
             payment_due_date: member.payment_due_date || member.end_date,
+            due_amount: member.remaining_amount ?? 0,
             photo: null,
           });
         }
@@ -126,12 +127,9 @@ const MemberForm = ({ mode }) => {
       const next = { ...previous, [field]: value };
       if (field === 'start_date') {
         next.end_date = addDays(next.start_date, next.duration_days);
-        next.payment_due_date = next.end_date;
-      }
-      if (field === 'end_date') {
-        next.duration_days = daysBetween(next.start_date, value);
-        next.package_id = 'manual';
-        next.payment_due_date = value;
+        if (!previous.payment_due_date || previous.payment_due_date === previous.end_date) {
+          next.payment_due_date = next.end_date;
+        }
       }
       return next;
     });
@@ -152,6 +150,7 @@ const MemberForm = ({ mode }) => {
           membership_amount: 0,
           end_date: endDate,
           payment_due_date: endDate,
+          due_amount: 0,
         };
       });
       return;
@@ -164,16 +163,28 @@ const MemberForm = ({ mode }) => {
       membership_amount: selectedPackage ? selectedPackage.price : previous.membership_amount,
       end_date: selectedPackage ? addDays(previous.start_date, selectedPackage.duration_days) : previous.end_date,
       payment_due_date: selectedPackage ? addDays(previous.start_date, selectedPackage.duration_days) : previous.payment_due_date,
+      due_amount: selectedPackage
+        ? Math.max(Number(selectedPackage.price || 0) - Number(previous.cash_payment || 0) - Number(previous.online_payment || 0), 0)
+        : previous.due_amount,
     }));
   };
 
   const updatePackageDetail = (field, value) => {
     setForm((previous) => {
       const next = { ...previous, [field]: value, package_id: 'manual' };
-      if (field === 'duration_days' && Number(value) >= 1) {
-        next.end_date = addDays(next.start_date, value);
-        next.payment_due_date = next.end_date;
+      if (field === 'membership_amount') {
+        const paid = Number(next.cash_payment || 0) + Number(next.online_payment || 0);
+        next.due_amount = Math.max(Number(value || 0) - paid, 0);
       }
+      return next;
+    });
+  };
+
+  const updatePaymentAmount = (field, value) => {
+    setForm((previous) => {
+      const next = { ...previous, [field]: value };
+      const paid = Number(next.cash_payment || 0) + Number(next.online_payment || 0);
+      next.due_amount = Math.max(Number(next.membership_amount || 0) - paid, 0);
       return next;
     });
   };
@@ -277,7 +288,7 @@ const MemberForm = ({ mode }) => {
     ? `${BACKEND_ASSET_URL.replace(/\/+$/, '')}/${String(existingPhoto).replace(/^\/+/, '')}`
     : '');
   const paid = Number(form.cash_payment || 0) + Number(form.online_payment || 0);
-  const due = Math.max(Number(form.membership_amount || 0) - paid, 0);
+  const due = Number(form.due_amount || 0);
 
   return (
     <Layout>
@@ -303,18 +314,26 @@ const MemberForm = ({ mode }) => {
             <input name="mobile_number" type="tel" value={form.mobile_number || ''} onChange={(event) => setForm((previous) => ({ ...previous, mobile_number: event.target.value }))} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-            Joining date*
-            <input name="joining_date" type="date" value={form.joining_date || ''} onChange={(event) => updateDate('joining_date', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+            Membership Start Date*
+            <input name="start_date" type="date" value={form.start_date || ''} onChange={(event) => updateDate('start_date', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-            Membership starting date*
-            <input name="start_date" type="date" value={form.start_date || ''} onChange={(event) => updateDate('start_date', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+            Membership End Date*
+            <input name="end_date" type="date" value={form.end_date || ''} onChange={(event) => setForm((previous) => ({ ...previous, end_date: event.target.value }))} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Due Amount (₹)
+            <input name="due_amount" type="number" min="0" step="0.01" value={form.due_amount ?? 0} onChange={(event) => setForm((previous) => ({ ...previous, due_amount: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+            Due Date
+            <input name="payment_due_date" type="date" value={form.payment_due_date || ''} onChange={(event) => setForm((previous) => ({ ...previous, payment_due_date: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
             Package*
             <select name="package_id" value={form.package_id || ''} onChange={handlePackageChange} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white">
               <option value="manual">Manual / Custom Package</option>
-              {packages.map((item) => <option key={item.id} value={item.id}>{item.name} · ₹{item.price} · {item.duration_days} days</option>)}
+              {packages.map((item) => <option key={item.id} value={item.id}>{item.name} · ₹{item.price}</option>)}
             </select>
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -322,26 +341,8 @@ const MemberForm = ({ mode }) => {
             <input name="package_name" value={form.package_name || ''} onChange={(event) => updatePackageDetail('package_name', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-            Package duration / validity (days)*
-            <input name="duration_days" type="number" min="1" step="1" value={form.duration_days ?? ''} onChange={(event) => updatePackageDetail('duration_days', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
-          </label>
-          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-            Membership ending date*
-            <input name="end_date" type="date" value={form.end_date || ''} onChange={(event) => updateDate('end_date', event.target.value)} required className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
-          </label>
-          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-            Payment due date
-            <input name="payment_due_date" type="date" value={form.payment_due_date || ''} onChange={(event) => setForm((previous) => ({ ...previous, payment_due_date: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
-          </label>
-          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
             Membership amount (₹)
             <input name="membership_amount" type="number" min="0" step="0.01" value={form.membership_amount ?? 0} onChange={(event) => updatePackageDetail('membership_amount', event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
-          </label>
-          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-            Payment purpose
-            <select name="payment_purpose" value={form.payment_purpose || 'membership'} onChange={(event) => setForm((previous) => ({ ...previous, payment_purpose: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white">
-              <option value="joining_fee">Joining Fee</option><option value="membership">Membership</option><option value="other">Other</option>
-            </select>
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
             Payment received date
@@ -349,11 +350,11 @@ const MemberForm = ({ mode }) => {
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
             Cash paid (₹)
-            <input name="cash_payment" type="number" min="0" step="0.01" value={form.cash_payment ?? 0} onChange={(event) => setForm((previous) => ({ ...previous, cash_payment: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+            <input name="cash_payment" type="number" min="0" step="0.01" value={form.cash_payment ?? 0} onChange={(event) => updatePaymentAmount('cash_payment', event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
           </label>
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
             Online paid (₹)
-            <input name="online_payment" type="number" min="0" step="0.01" value={form.online_payment ?? 0} onChange={(event) => setForm((previous) => ({ ...previous, online_payment: event.target.value }))} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
+            <input name="online_payment" type="number" min="0" step="0.01" value={form.online_payment ?? 0} onChange={(event) => updatePaymentAmount('online_payment', event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
           </label>
           <div className="rounded-2xl bg-slate-50 p-4 text-sm dark:bg-slate-900">
             <div className="flex justify-between"><span>Total paid</span><strong>₹{paid.toFixed(2)}</strong></div>
