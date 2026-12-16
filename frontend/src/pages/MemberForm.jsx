@@ -9,7 +9,16 @@ import ImageCropper from '../components/ui/ImageCropper';
 import { prepareWhatsAppMessage } from '../utils/whatsapp';
 import { createRequestKey } from '../utils/requestKey';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const dateInputValue = (value) => {
+  const date = String(value || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date ? '' : date;
+};
+const today = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
 const addDays = (date, days) => {
   if (!date || !Number.isFinite(Number(days)) || Number(days) < 1) return '';
   const value = new Date(`${date}T00:00:00Z`);
@@ -78,9 +87,11 @@ const MemberForm = ({ mode }) => {
             ...initialState,
             ...member,
             package_id: member.package_id || (member.package_name ? 'manual' : ''),
-            start_date: member.start_date || member.joining_date,
-            end_date: member.end_date || '',
-            payment_due_date: member.payment_due_date || member.end_date,
+            joining_date: dateInputValue(member.joining_date || member.start_date),
+            start_date: dateInputValue(member.start_date || member.joining_date),
+            end_date: dateInputValue(member.end_date),
+            payment_due_date: dateInputValue(member.payment_due_date || member.end_date),
+            payment_date: dateInputValue(member.payment_date) || today(),
             due_amount: member.remaining_amount ?? 0,
             photo: null,
           });
@@ -191,6 +202,11 @@ const MemberForm = ({ mode }) => {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    const joiningDate = dateInputValue(form.joining_date || form.start_date);
+    if (!joiningDate) {
+      setError('Joining date must be a valid date (YYYY-MM-DD).');
+      return;
+    }
     setSaving(true);
     setError('');
     let messageWindow = null;
@@ -201,8 +217,13 @@ const MemberForm = ({ mode }) => {
     try {
       const payload = new FormData();
       Object.entries(form).forEach(([key, value]) => {
-        if (value !== null && value !== undefined) payload.append(key, value);
+        if (key === 'joining_date' || value === null || value === undefined) return;
+        const normalizedValue = ['start_date', 'end_date', 'payment_due_date', 'payment_date'].includes(key)
+          ? dateInputValue(value)
+          : value;
+        payload.append(key, normalizedValue);
       });
+      payload.set('joining_date', joiningDate);
 
       let member;
       if (mode === 'create') {

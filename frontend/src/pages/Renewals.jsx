@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FaSearch, FaSync, FaWhatsapp } from 'react-icons/fa';
-import axios from '../api/axiosConfig';
+import axios, { BACKEND_ASSET_URL } from '../api/axiosConfig';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
 import Alert from '../components/ui/Alert';
@@ -10,6 +10,12 @@ import { createRequestKey } from '../utils/requestKey';
 import Pagination from '../components/ui/Pagination';
 
 const isoDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const dateInputValue = (value) => {
+  const date = String(value || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date ? '' : date;
+};
 const nextDate = (date) => {
   const result = new Date(`${date}T00:00:00`);
   result.setDate(result.getDate() + 1);
@@ -39,6 +45,7 @@ const Renewals = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [member, setMember] = useState(null);
   const [editingRenewal, setEditingRenewal] = useState(null);
+  const [loadingMemberId, setLoadingMemberId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [whatsappRetry, setWhatsappRetry] = useState(null);
   const [whatsappOpening, setWhatsappOpening] = useState(false);
@@ -98,30 +105,44 @@ const Renewals = () => {
   const visibleMembers = filteredMembers.slice((page - 1) * pageSize, page * pageSize);
   const visibleHistory = history.slice((historyPage - 1) * pageSize, historyPage * pageSize);
 
-  const openRenewal = (selected) => {
-    setEditingRenewal(null);
-    renewalKeyRef.current = createRequestKey();
-    const today = isoDate(new Date());
-    const currentEnd = selected.end_date;
-    const startDate = currentEnd >= today ? nextDate(currentEnd) : today;
-    const selectedPackage = packages.find((item) => String(item.id) === String(selected.package_id));
-    const durationDays = selectedPackage?.duration_days || selected.duration_days || 30;
-    const endDate = addDays(startDate, durationDays);
-    setMember(selected);
-    setRenewalForm({
-      package_id: selected.package_id || 'manual',
-      package_name: selectedPackage?.name || selected.package_name || '',
-      start_date: startDate,
-      duration_days: durationDays,
-      new_end_date: endDate,
-      membership_amount: selectedPackage?.price ?? selected.amount ?? 0,
-      cash_amount: 0,
-      online_amount: 0,
-      transaction_date: isoDate(new Date()),
-      payment_due_date: endDate,
-      notes: '',
-    });
-    setModalOpen(true);
+  const openRenewal = async (selected) => {
+    setLoadingMemberId(selected.member_id);
+    setError('');
+    try {
+      const response = await axios.get(`/members/${selected.member_id}`);
+      const details = response.data?.data;
+      if (!response.data?.success || !details) {
+        throw new Error(response.data?.message || 'Unable to load the selected member details.');
+      }
+      const selectedMember = { ...selected, ...details, member_id: details.id };
+      setEditingRenewal(null);
+      renewalKeyRef.current = createRequestKey();
+      const today = isoDate(new Date());
+      const currentEnd = dateInputValue(details.end_date || selected.end_date);
+      const startDate = currentEnd && currentEnd >= today ? nextDate(currentEnd) : today;
+      const selectedPackage = packages.find((item) => String(item.id) === String(details.package_id));
+      const durationDays = selectedPackage?.duration_days || details.duration_days || selected.duration_days || 30;
+      const endDate = addDays(startDate, durationDays);
+      setMember(selectedMember);
+      setRenewalForm({
+        package_id: details.package_id || 'manual',
+        package_name: selectedPackage?.name || details.package_name || selected.package_name || '',
+        start_date: startDate,
+        duration_days: durationDays,
+        new_end_date: endDate,
+        membership_amount: selectedPackage?.price ?? details.membership_amount ?? selected.amount ?? 0,
+        cash_amount: 0,
+        online_amount: 0,
+        transaction_date: today,
+        payment_due_date: endDate,
+        notes: '',
+      });
+      setModalOpen(true);
+    } catch (loadError) {
+      setError(loadError.response?.data?.message || loadError.message || 'Unable to load the selected member details.');
+    } finally {
+      setLoadingMemberId(null);
+    }
   };
 
   const openEditRenewal = (selected) => {
@@ -130,14 +151,14 @@ const Renewals = () => {
     setRenewalForm({
       package_id: selected.package_id || '',
       package_name: selected.package_name || '',
-      start_date: selected.start_date || '',
+      start_date: dateInputValue(selected.start_date),
       duration_days: selected.duration_days || '',
-      new_end_date: selected.new_end_date || '',
+      new_end_date: dateInputValue(selected.new_end_date),
       membership_amount: selected.membership_amount || 0,
       cash_amount: '',
       online_amount: '',
       transaction_date: isoDate(new Date()),
-      payment_due_date: selected.new_end_date || '',
+      payment_due_date: dateInputValue(selected.new_end_date),
       notes: selected.notes || '',
     });
     setModalOpen(true);
@@ -185,7 +206,24 @@ const Renewals = () => {
 
   const handleRenew = async (event) => {
     event.preventDefault();
-    if (!member || !renewalForm.new_end_date) return;
+    const startDate = dateInputValue(renewalForm.start_date);
+    const endDate = dateInputValue(renewalForm.new_end_date);
+    if (!startDate || !endDate) {
+      setError('Starting and ending dates must be valid dates (YYYY-MM-DD).');
+      return;
+    }
+    if (endDate < startDate) {
+      setError('Ending date cannot be before starting date.');
+      return;
+    }
+    if (!editingRenewal && !dateInputValue(renewalForm.transaction_date)) {
+      setError('Payment received date must be a valid date (YYYY-MM-DD).');
+      return;
+    }
+    if (!member) {
+      setError('Select a member before saving a renewal.');
+      return;
+    }
     setSaving(true);
     setError('');
     setSuccess('');
@@ -333,7 +371,7 @@ const Renewals = () => {
               <td className="px-4 py-4">{displayDate(row.start_date || row.joining_date)}</td><td className="px-4 py-4">{displayDate(row.end_date)}</td>
               <td className={`px-4 py-4 capitalize ${row.renewal_status === 'overdue' ? 'font-semibold text-red-600' : row.renewal_status === 'due_today' ? 'font-semibold text-amber-600' : 'text-emerald-600'}`}>{String(row.renewal_status || '').replace('_', ' ')}</td>
               <td className="px-4 py-4">₹{Number(row.amount).toFixed(2)}</td><td className="px-4 py-4 text-red-600">₹{Number(row.remaining_amount).toFixed(2)}</td><td className="px-4 py-4 capitalize">{row.payment_status.replace('_', ' ')}</td>
-              <td className="px-4 py-4"><div className="flex gap-2"><button type="button" onClick={() => openRenewal(row)} className="rounded-xl bg-sky-600 px-3 py-2 text-white"><FaSync className="mr-1 inline" />Renew</button>{Number(row.remaining_amount) > 0 && <button type="button" onClick={() => openPendingReminder(row)} className="rounded-xl bg-emerald-600 px-3 py-2 text-white"><FaWhatsapp /></button>}</div></td>
+              <td className="px-4 py-4"><div className="flex gap-2"><button type="button" onClick={() => openRenewal(row)} disabled={loadingMemberId === row.member_id} className="rounded-xl bg-sky-600 px-3 py-2 text-white disabled:opacity-50"><FaSync className="mr-1 inline" />{loadingMemberId === row.member_id ? 'Loading…' : 'Renew'}</button>{Number(row.remaining_amount) > 0 && <button type="button" onClick={() => openPendingReminder(row)} className="rounded-xl bg-emerald-600 px-3 py-2 text-white"><FaWhatsapp /></button>}</div></td>
             </tr>)}
             {!filteredMembers.length && <tr><td colSpan="9" className="px-4 py-10 text-center text-slate-500">No members with renewal dates in this range.</td></tr>}
           </tbody>
@@ -355,6 +393,20 @@ const Renewals = () => {
 
       {member && <Modal isOpen={modalOpen} onClose={() => { setModalOpen(false); setEditingRenewal(null); }} title={`${editingRenewal ? 'Edit renewal dates' : 'Renew membership'} · ${member.full_name}`} size="lg">
         <form onSubmit={handleRenew} className="grid gap-4 md:grid-cols-2">
+          {!editingRenewal && <div className={`grid gap-4 rounded-xl bg-slate-50 p-4 dark:bg-slate-900 md:col-span-2 ${member.photo ? 'md:grid-cols-[auto_1fr]' : ''}`}>
+            {member.photo && <img src={`${BACKEND_ASSET_URL.replace(/\/+$/, '')}/${String(member.photo).replace(/^\/+/, '')}`} alt={`${member.full_name}`} className="h-24 w-24 rounded-xl object-cover" />}
+            <div className="grid gap-2 text-sm sm:grid-cols-2">
+              <div><span className="text-slate-500">Member</span><div className="font-semibold">{member.full_name}</div></div>
+              <div><span className="text-slate-500">Phone</span><div className="font-semibold">{member.mobile_number || '—'}</div></div>
+              <div><span className="text-slate-500">Joining date</span><div className="font-semibold">{displayDate(member.joining_date)}</div></div>
+              <div><span className="text-slate-500">Current membership</span><div className="font-semibold">{displayDate(member.start_date || member.joining_date)} – {displayDate(member.end_date)}</div></div>
+              <div><span className="text-slate-500">Current package</span><div className="font-semibold">{member.package_name || '—'}</div></div>
+              <div><span className="text-slate-500">Current membership total</span><div className="font-semibold">₹{Number(member.membership_amount || 0).toFixed(2)}</div></div>
+              <div><span className="text-slate-500">Paid to date</span><div className="font-semibold">₹{Number(member.paid_amount || 0).toFixed(2)}</div></div>
+              <div><span className="text-slate-500">Current outstanding</span><div className="font-semibold">₹{Number(member.remaining_amount || 0).toFixed(2)}</div></div>
+              <div><span className="text-slate-500">Current payment due date</span><div className="font-semibold">{displayDate(member.payment_due_date)}</div></div>
+            </div>
+          </div>}
           {!editingRenewal && <>
             <label className="text-sm">Package<select value={renewalForm.package_id || 'manual'} onChange={(event) => updateRenewalPackage(event.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900"><option value="manual">Manual / Custom Package</option>{packages.map((item) => <option key={item.id} value={item.id}>{item.name} · ₹{item.price} · {item.duration_days} days</option>)}</select></label>
             <label className="text-sm">Package name<input value={renewalForm.package_name} onChange={(event) => updateRenewalPackageDetail('package_name', event.target.value)} required className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
