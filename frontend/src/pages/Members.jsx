@@ -172,7 +172,7 @@ const Members = () => {
     setError('');
     try {
       const popup = window.open('', '_blank');
-      await prepareWhatsAppMessage(member.id, 'pending_payment', {}, popup);
+      await prepareWhatsAppMessage(member.id, 'renewal', {}, popup);
       setOpenedAlerts((previous) => [...previous, member.id]);
       setSuccessMessage('Reminder prepared in WhatsApp. Status: Pending until you press Send.');
     } catch (err) {

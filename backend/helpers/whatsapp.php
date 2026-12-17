@@ -8,6 +8,13 @@ function renderMessageTemplate($template, array $values) {
     return strtr($template, $replacements);
 }
 
+function formatWhatsAppDate($value) {
+    $dateValue = substr(trim((string)$value), 0, 10);
+    $date = DateTime::createFromFormat('!Y-m-d', $dateValue);
+    if (!$date || $date->format('Y-m-d') !== $dateValue) return (string)$value;
+    return $date->format('d-m-Y');
+}
+
 function normalizeWhatsAppNumber($phoneNumber) {
     $digits = preg_replace('/\D+/', '', (string)$phoneNumber);
     if (strlen($digits) === 10) $digits = '91' . $digits;

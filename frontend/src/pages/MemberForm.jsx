@@ -62,7 +62,6 @@ const MemberForm = ({ mode }) => {
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [createdMember, setCreatedMember] = useState(null);
-  const [whatsappRetryMember, setWhatsappRetryMember] = useState(null);
   const [whatsappOpening, setWhatsappOpening] = useState(false);
   const [photoPreview, setPhotoPreview] = useState('');
   const [existingPhoto, setExistingPhoto] = useState('');
@@ -234,16 +233,13 @@ const MemberForm = ({ mode }) => {
         setCreatedMember(member);
         if (response.data.duplicate) {
           if (messageWindow && !messageWindow.closed) messageWindow.close();
-          setWhatsappRetryMember(null);
           setSuccessMessage('This member was already saved for this request. WhatsApp was not opened again.');
         } else {
           try {
             await prepareWhatsAppMessage(member.id, 'welcome', {}, messageWindow);
-            setWhatsappRetryMember(null);
-            setSuccessMessage('Member saved. WhatsApp opened with the welcome message; review it and press Send there.');
+            setSuccessMessage('Member saved. Welcome message prepared; status is Pending until you send it in WhatsApp.');
           } catch (messageError) {
-            setWhatsappRetryMember(member);
-            setSuccessMessage('Member saved, but WhatsApp could not be prepared. Use the button below to retry.');
+            setSuccessMessage('Member saved, but WhatsApp could not be prepared. Use the button below to try again.');
             setError(messageError.response?.data?.message || messageError.message);
           }
         }
@@ -263,15 +259,14 @@ const MemberForm = ({ mode }) => {
     }
   };
 
-  const retryWelcomeWhatsApp = async () => {
-    if (!whatsappRetryMember) return;
+  const openWelcomeWhatsApp = async () => {
+    if (!createdMember) return;
     setWhatsappOpening(true);
     setError('');
     const popup = window.open('', '_blank');
     try {
-      await prepareWhatsAppMessage(whatsappRetryMember.id, 'welcome', {}, popup);
-      setSuccessMessage('WhatsApp opened with the welcome message. Review it and press Send there.');
-      setWhatsappRetryMember(null);
+      await prepareWhatsAppMessage(createdMember.id, 'welcome', {}, popup);
+      setSuccessMessage('Welcome message prepared in WhatsApp. Status: Pending until you press Send.');
     } catch (messageError) {
       setError(messageError.response?.data?.message || messageError.message || 'Unable to prepare the welcome message.');
     } finally {
@@ -292,11 +287,11 @@ const MemberForm = ({ mode }) => {
             <p className="mt-2 text-slate-500 dark:text-slate-400">
               {successMessage || 'The member was saved.'}
             </p>
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">WhatsApp opens a prepared message; it is not delivered until you press Send in WhatsApp.</p>
+            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">WhatsApp messages stay Pending until you press Send in WhatsApp.</p>
           </div>
-          {whatsappRetryMember && <button type="button" onClick={retryWelcomeWhatsApp} disabled={whatsappOpening} className="mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-3 font-semibold text-white disabled:opacity-50">
-            {whatsappOpening ? 'Preparing WhatsApp…' : 'Open WhatsApp welcome message'}
-          </button>}
+          <button type="button" onClick={openWelcomeWhatsApp} disabled={whatsappOpening} className="mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-3 font-semibold text-white disabled:opacity-50">
+            {whatsappOpening ? 'Preparing WhatsApp…' : 'Open welcome message in WhatsApp'}
+          </button>
           <button onClick={() => navigate('/members')} className="mt-6 w-full rounded-2xl bg-sky-600 px-5 py-3 font-semibold text-white hover:bg-sky-700">
             Back to members
           </button>

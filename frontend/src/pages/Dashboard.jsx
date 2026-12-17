@@ -50,7 +50,7 @@ const Dashboard = () => {
     setSendingWhatsapp(member.id);
     try {
       const popup = window.open('', '_blank');
-      await prepareWhatsAppMessage(member.id, 'pending_payment', {}, popup);
+      await prepareWhatsAppMessage(member.id, 'renewal', {}, popup);
       setOpenedAlerts((previous) => [...previous, member.id]);
       setSuccessMessage('WhatsApp opened with a prepared reminder. Review it and press Send there.');
     } catch (error) {

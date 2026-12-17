@@ -10,11 +10,36 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $data = $_POST ?: json_decode(file_get_contents('php://input'), true);
+if (!is_array($data)) $data = [];
+if (($data['action'] ?? null) === 'mark_sent') {
+    $entityType = $data['entity_type'] ?? '';
+    $entityId = $data['id'] ?? null;
+    if (!in_array($entityType, ['member', 'renewal'], true) || !ctype_digit((string)$entityId) || (int)$entityId < 1) {
+        responseJson(['success' => false, 'message' => 'A valid member or renewal is required.'], 400);
+    }
+
+    $table = $entityType === 'member' ? 'members' : 'renewals';
+    $where = $entityType === 'member' ? 'id = :id AND deleted_at IS NULL' : 'id = :id';
+    $stmt = $pdo->prepare('SELECT id FROM ' . $table . ' WHERE ' . $where);
+    $stmt->execute(['id' => $entityId]);
+    if (!$stmt->fetchColumn()) {
+        responseJson(['success' => false, 'message' => ucfirst($entityType) . ' not found.'], 404);
+    }
+
+    $stmt = $pdo->prepare('UPDATE ' . $table . '
+        SET whatsapp_status = "sent", whatsapp_sent_at = CURRENT_TIMESTAMP
+        WHERE id = :id');
+    $stmt->execute(['id' => $entityId]);
+    $stmt = $pdo->prepare('SELECT whatsapp_status, whatsapp_sent_at FROM ' . $table . ' WHERE id = :id');
+    $stmt->execute(['id' => $entityId]);
+    responseJson(['success' => true, 'message' => 'WhatsApp message marked as sent.', 'data' => $stmt->fetch()]);
+}
+
 $type = $data['message_type'] ?? null;
 $legacyActions = [
     'send_join_message' => 'welcome',
-    'send_expiry_alert' => 'pending_payment',
-    'send_renewal_reminder' => 'renewal',
+    'send_expiry_alert' => 'renewal',
+    'send_renewal_reminder' => 'pending_payment',
     'send_payment_receipt' => 'payment_received',
 ];
 if (!$type && isset($data['action'])) $type = $legacyActions[$data['action']] ?? null;
@@ -42,6 +67,7 @@ if ($type === 'pending_payment') {
 }
 if ($type === 'payment_received') {
     $paymentId = $data['payment_id'] ?? null;
+    $renewalId = $data['renewal_id'] ?? null;
     if ($paymentId && ctype_digit((string)$paymentId)) {
         $stmt = $pdo->prepare('SELECT amount, source, transaction_date, payment_group_key
                                FROM payments WHERE id = :id AND member_id = :member_id');
@@ -60,8 +86,22 @@ if ($type === 'payment_received') {
             $amount = (float)$payment['amount'];
         }
         if ($amount <= 0) responseJson(['success' => false, 'message' => 'A receipt can only be prepared for a positive payment.'], 422);
+    } elseif ($renewalId && ctype_digit((string)$renewalId)) {
+        $stmt = $pdo->prepare('SELECT r.amount, r.start_date, r.new_end_date,
+                                      COALESCE(r.package_name_snapshot, p.name) AS package_name
+                               FROM renewals r
+                               LEFT JOIN packages p ON p.id = r.package_id
+                               WHERE r.id = :renewal_id AND r.member_id = :member_id');
+        $stmt->execute(['renewal_id' => $renewalId, 'member_id' => $memberId]);
+        $renewal = $stmt->fetch();
+        if (!$renewal) responseJson(['success' => false, 'message' => 'Renewal record not found.'], 404);
+        $amount = (float)$renewal['amount'];
+        $member['current_start_date'] = $renewal['start_date'] ?: $member['current_start_date'];
+        $member['end_date'] = $renewal['new_end_date'];
+        $member['payment_due_date'] = $renewal['new_end_date'];
+        $member['package_name'] = $renewal['package_name'] ?: $member['package_name'];
     } else {
-        responseJson(['success' => false, 'message' => 'A valid payment record is required for a receipt.'], 422);
+        responseJson(['success' => false, 'message' => 'A valid payment or renewal record is required for a receipt.'], 422);
     }
 }
 
@@ -75,10 +115,10 @@ $values = [
     'phone' => $member['mobile_number'],
     'amount' => number_format($amount, 2, '.', ''),
     'package' => $member['package_name'] ?: 'Membership',
-    'joining_date' => $member['joining_date'],
-    'start_date' => $member['current_start_date'],
-    'end_date' => $member['end_date'],
-    'due_date' => $member['payment_due_date'] ?: $member['end_date'],
+    'joining_date' => formatWhatsAppDate($member['joining_date']),
+    'start_date' => formatWhatsAppDate($member['current_start_date']),
+    'end_date' => formatWhatsAppDate($member['end_date']),
+    'due_date' => formatWhatsAppDate($member['payment_due_date'] ?: $member['end_date']),
 ];
 $message = renderMessageTemplate($template, $values);
 $phone = normalizeWhatsAppNumber($member['mobile_number']);

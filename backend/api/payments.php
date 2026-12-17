@@ -230,7 +230,8 @@ if ($method === 'POST') {
         ]));
         $stmt = $pdo->prepare('UPDATE members SET cash_payment = cash_payment + :cash_amount,
                 online_payment = online_payment + :online_amount, remaining_amount = :balance,
-                payment_due_date = :payment_due_date WHERE id = :id');
+                payment_due_date = :payment_due_date, whatsapp_status = "pending",
+                whatsapp_sent_at = NULL WHERE id = :id');
         $stmt->execute([
             'cash_amount' => $cashAmount,
             'online_amount' => $onlineAmount,
@@ -238,6 +239,9 @@ if ($method === 'POST') {
             'payment_due_date' => $paymentDueDate ?: $member['payment_due_date'],
             'id' => $memberId,
         ]);
+        $stmt = $pdo->prepare('UPDATE renewals SET whatsapp_status = "pending", whatsapp_sent_at = NULL
+            WHERE member_id = :member_id ORDER BY id DESC LIMIT 1');
+        $stmt->execute(['member_id' => $memberId]);
         $pdo->commit();
         responseJson(['success' => true, 'message' => 'Payment recorded successfully.', 'data' => [
             'ids' => $paymentIds,

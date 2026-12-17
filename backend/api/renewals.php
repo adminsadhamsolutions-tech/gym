@@ -76,7 +76,8 @@ if ($method === 'GET') {
         : 'p.name';
     $sql = 'SELECT r.id, r.member_id, r.package_id, r.start_date, r.old_end_date, r.new_end_date,
                    r.duration_days, r.membership_amount, r.amount, r.renewal_date, r.notes,
-                   m.full_name, m.mobile_number, ' . $renewalPackageName . ' AS package_name,
+                   m.full_name, m.mobile_number, r.whatsapp_status, r.whatsapp_sent_at,
+                   ' . $renewalPackageName . ' AS package_name,
                    CASE WHEN r.id = (SELECT MAX(r2.id) FROM renewals r2 WHERE r2.member_id = r.member_id)
                         THEN 1 ELSE 0 END AS is_latest,
                    CASE WHEN r.membership_amount IS NULL THEN "not recorded"
@@ -307,7 +308,8 @@ if ($method === 'POST') {
                 package_name_snapshot = :package_name_snapshot, duration_days_snapshot = :duration_days_snapshot,
                 payment_due_date = :payment_due_date, cash_payment = :cash_payment,
                 online_payment = :online_payment, remaining_amount = :remaining_amount,
-                renewal_message_status = "pending"
+                renewal_message_status = "pending", whatsapp_status = "pending",
+                whatsapp_sent_at = NULL
             WHERE id = :id');
         $stmt->execute([
             'start_date' => $startDate,

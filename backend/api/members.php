@@ -6,14 +6,16 @@ require_once __DIR__ . '/../helpers/upload.php';
 
 requireAuth();
 $method = $_SERVER['REQUEST_METHOD'];
+$validationStatus = $method === 'POST' ? 400 : 422;
 if (!empty($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'])) {
     $method = $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'];
+    $validationStatus = $method === 'POST' ? 400 : 422;
 }
 
-function memberDate($value, $field) {
+function memberDate($value, $field, $status = 422) {
     $date = DateTime::createFromFormat('!Y-m-d', (string)$value);
     if (!$date || $date->format('Y-m-d') !== $value) {
-        responseJson(['success' => false, 'message' => "$field must be a valid date (YYYY-MM-DD)."], 422);
+        responseJson(['success' => false, 'message' => "$field must be a valid date (YYYY-MM-DD)."], $status);
     }
     return $date->format('Y-m-d');
 }
@@ -40,6 +42,7 @@ function memberRows($pdo, $id = null) {
                    ' . $membershipAmount . ' AS membership_amount,
                    ' . $paymentDueDate . ' AS payment_due_date, m.cash_payment, m.online_payment,
                    m.whatsapp_added, m.join_message_status, m.renewal_message_status,
+                   m.whatsapp_status, m.whatsapp_sent_at,
                    m.photo, m.created_at, m.updated_at,
                    COALESCE(m.package_name_snapshot, p.name) AS package_name,
                    COALESCE(m.duration_days_snapshot, p.duration_days) AS duration_days,
@@ -110,16 +113,7 @@ if ($method === 'POST' || $method === 'PUT') {
     if ($method === 'POST') {
         $creationKey = $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? ($data['idempotency_key'] ?? null);
         if (!$creationKey || strlen((string)$creationKey) < 8 || strlen((string)$creationKey) > 100) {
-            responseJson(['success' => false, 'message' => 'A unique member request key is required.'], 422);
-        }
-        $stmt = $pdo->prepare('SELECT id, deleted_at FROM members WHERE creation_key = :key');
-        $stmt->execute(['key' => $creationKey]);
-        $previousId = $stmt->fetch();
-        if ($previousId) {
-            if ($previousId['deleted_at'] !== null) {
-                responseJson(['success' => false, 'message' => 'This member request was already completed and the member is archived.'], 409);
-            }
-            responseJson(['success' => true, 'duplicate' => true, 'message' => 'Member already created for this request.', 'data' => memberRows($pdo, (int)$previousId['id'])]);
+            responseJson(['success' => false, 'message' => 'A unique member request key is required.'], $validationStatus);
         }
     }
 
@@ -135,18 +129,18 @@ if ($method === 'POST' || $method === 'PUT') {
     $fullName = trim((string)($data['full_name'] ?? ''));
     $mobileNumber = trim((string)($data['mobile_number'] ?? ''));
     if ($fullName === '' || $mobileNumber === '') {
-        responseJson(['success' => false, 'message' => 'Member name and phone number are required.'], 422);
+        responseJson(['success' => false, 'message' => 'Member name and phone number are required.'], $validationStatus);
     }
 
-    $startDate = memberDate($data['start_date'] ?? ($data['joining_date'] ?? ''), 'Starting date');
+    $startDate = memberDate($data['start_date'] ?? ($data['joining_date'] ?? ''), 'Starting date', $validationStatus);
     $joiningDate = !empty($data['joining_date'])
-        ? memberDate($data['joining_date'], 'Joining date')
+        ? memberDate($data['joining_date'], 'Joining date', $validationStatus)
         : $startDate;
-    $endDate = memberDate($data['end_date'] ?? '', 'Ending date');
+    $endDate = memberDate($data['end_date'] ?? '', 'Ending date', $validationStatus);
     if ($endDate < $startDate) {
-        responseJson(['success' => false, 'message' => 'Ending date cannot be before starting date.'], 422);
+        responseJson(['success' => false, 'message' => 'Ending date cannot be before starting date.'], $validationStatus);
     }
-    $dueDate = !empty($data['payment_due_date']) ? memberDate($data['payment_due_date'], 'Payment due date') : $endDate;
+    $dueDate = !empty($data['payment_due_date']) ? memberDate($data['payment_due_date'], 'Payment due date', $validationStatus) : $endDate;
 
     $packageId = $data['package_id'] ?? null;
     $packageName = trim((string)($data['package_name'] ?? ''));
@@ -157,46 +151,73 @@ if ($method === 'POST' || $method === 'PUT') {
     $durationDaysSnapshot = $manualPackage ? (int)$durationDays : null;
     $package = null;
     if ($packageId !== null) {
-        if (!ctype_digit((string)$packageId)) responseJson(['success' => false, 'message' => 'Invalid package.'], 422);
-        $stmt = $pdo->prepare('SELECT id, name, price, duration_days FROM packages WHERE id = :id');
-        $stmt->execute(['id' => $packageId]);
-        $package = $stmt->fetch();
-        if (!$package) responseJson(['success' => false, 'message' => 'Selected package not found.'], 422);
+        if (!ctype_digit((string)$packageId)) responseJson(['success' => false, 'message' => 'Invalid package.'], $validationStatus);
+        try {
+            $stmt = $pdo->prepare('SELECT id, name, price, duration_days FROM packages WHERE id = :id');
+            $stmt->execute(['id' => $packageId]);
+            $package = $stmt->fetch();
+        } catch (Throwable $exception) {
+            if ($method !== 'POST') throw $exception;
+            error_log($exception->__toString());
+            responseJson(['success' => false, 'message' => $exception->getMessage()], 500);
+        }
+        if (!$package) responseJson(['success' => false, 'message' => 'Selected package not found.'], $validationStatus);
     }
 
     $membershipAmount = $data['membership_amount'] ?? ($package['price'] ?? ($current['membership_amount'] ?? 0));
     if (!is_numeric($membershipAmount) || (float)$membershipAmount < 0) {
-        responseJson(['success' => false, 'message' => 'Membership amount must be zero or greater.'], 422);
+        responseJson(['success' => false, 'message' => 'Membership amount must be zero or greater.'], $validationStatus);
     }
     if ($manualPackage && ($packageName === '' ||
         filter_var($durationDays, FILTER_VALIDATE_INT) === false || (int)$durationDays < 1)) {
-        responseJson(['success' => false, 'message' => 'Enter a package name and a duration of at least one day.'], 422);
+        responseJson(['success' => false, 'message' => 'Enter a package name and a duration of at least one day.'], $validationStatus);
     }
     $cashPayment = $data['cash_payment'] ?? ($current['cash_payment'] ?? 0);
     $onlinePayment = $data['online_payment'] ?? ($current['online_payment'] ?? 0);
     if (!is_numeric($cashPayment) || (float)$cashPayment < 0 || !is_numeric($onlinePayment) || (float)$onlinePayment < 0) {
-        responseJson(['success' => false, 'message' => 'Payment amounts must be zero or greater.'], 422);
+        responseJson(['success' => false, 'message' => 'Payment amounts must be zero or greater.'], $validationStatus);
     }
     $cashPayment = round((float)$cashPayment, 2);
     $onlinePayment = round((float)$onlinePayment, 2);
     if ($cashPayment + $onlinePayment > (float)$membershipAmount) {
-        responseJson(['success' => false, 'message' => 'Paid amount cannot exceed the membership amount.'], 422);
+        responseJson(['success' => false, 'message' => 'Paid amount cannot exceed the membership amount.'], $validationStatus);
     }
     $remainingAmount = max(round((float)$membershipAmount - $cashPayment - $onlinePayment, 2), 0);
     if (array_key_exists('due_amount', $data) || array_key_exists('remaining_amount', $data)) {
         $dueAmountValue = $data['due_amount'] ?? $data['remaining_amount'];
         if (!is_numeric($dueAmountValue) || (float)$dueAmountValue < 0) {
-            responseJson(['success' => false, 'message' => 'Due amount must be zero or greater.'], 422);
+            responseJson(['success' => false, 'message' => 'Due amount must be zero or greater.'], $validationStatus);
         }
         $remainingAmount = round((float)$dueAmountValue, 2);
     }
-    $paymentDate = !empty($data['payment_date']) ? memberDate($data['payment_date'], 'Payment date') : date('Y-m-d');
+    $paymentDate = !empty($data['payment_date']) ? memberDate($data['payment_date'], 'Payment date', $validationStatus) : date('Y-m-d');
     $paymentPurpose = 'membership';
-    $photoPath = handleFileUpload('photo', $current['photo'] ?? null);
+    $photoPath = $current['photo'] ?? null;
 
     try {
         $pdo->beginTransaction();
         if ($method === 'POST') {
+            $stmt = $pdo->prepare('SELECT id, deleted_at FROM members WHERE creation_key = :key FOR UPDATE');
+            $stmt->execute(['key' => $creationKey]);
+            $previous = $stmt->fetch();
+            if ($previous) {
+                if ($previous['deleted_at'] !== null) {
+                    $pdo->rollBack();
+                    responseJson(['success' => false, 'message' => 'This member request was already completed and the member is archived.'], 409);
+                }
+                $previousMember = memberRows($pdo, (int)$previous['id']);
+                $pdo->commit();
+                responseJson(['success' => true, 'duplicate' => true, 'message' => 'Member already created for this request.', 'data' => $previousMember]);
+            }
+
+            $stmt = $pdo->prepare('SELECT id FROM members WHERE mobile_number = :mobile_number AND deleted_at IS NULL LIMIT 1 FOR UPDATE');
+            $stmt->execute(['mobile_number' => $mobileNumber]);
+            if ($stmt->fetchColumn()) {
+                $pdo->rollBack();
+                responseJson(['success' => false, 'message' => 'A member with this mobile number already exists.'], 409);
+            }
+
+            $photoPath = handleFileUpload('photo', $photoPath);
             $stmt = $pdo->prepare('INSERT INTO members
                 (full_name, mobile_number, joining_date, start_date, end_date, package_id,
                  package_name_snapshot, duration_days_snapshot, membership_amount,
@@ -223,13 +244,18 @@ if ($method === 'POST' || $method === 'PUT') {
             $message = 'Member created successfully.';
             $status = 201;
         } else {
+            $photoPath = handleFileUpload('photo', $photoPath);
             $memberId = (int)$id;
+            $dueAmountChanged = round((float)($current['remaining_amount'] ?? 0), 2) !== $remainingAmount;
+            $resetWhatsAppStatus = $dueAmountChanged
+                ? ', whatsapp_status = "pending", whatsapp_sent_at = NULL'
+                : '';
             $stmt = $pdo->prepare('UPDATE members SET full_name = :full_name, mobile_number = :mobile_number,
                 joining_date = :joining_date, start_date = :start_date, end_date = :end_date, package_id = :package_id,
                 package_name_snapshot = :package_name_snapshot, duration_days_snapshot = :duration_days_snapshot,
                 membership_amount = :membership_amount, payment_due_date = :payment_due_date,
                 cash_payment = :cash_payment, online_payment = :online_payment, remaining_amount = :remaining_amount,
-                photo = :photo WHERE id = :id AND deleted_at IS NULL');
+                photo = :photo' . $resetWhatsAppStatus . ' WHERE id = :id AND deleted_at IS NULL');
             $stmt->execute([
                 'full_name' => $fullName, 'mobile_number' => $mobileNumber, 'joining_date' => $joiningDate,
                 'start_date' => $startDate, 'end_date' => $endDate, 'package_id' => $packageId,
@@ -249,33 +275,52 @@ if ($method === 'POST' || $method === 'PUT') {
             recordMemberPayment($pdo, $memberId, $onlineDelta, 'online', $startDate, $remainingAmount,
                 'member-edit-online-' . substr(hash('sha256', $paymentGroupKey), 0, 45), $paymentPurpose,
                 $paymentGroupKey, $membershipAmount, $dueDate, $paymentDate);
+            if ($dueAmountChanged) {
+                $stmt = $pdo->prepare('UPDATE renewals SET whatsapp_status = "pending", whatsapp_sent_at = NULL
+                    WHERE member_id = :member_id ORDER BY id DESC LIMIT 1');
+                $stmt->execute(['member_id' => $memberId]);
+            }
             $message = 'Member updated successfully.';
             $status = 200;
         }
+        $savedMember = memberRows($pdo, $memberId);
         $pdo->commit();
-    } catch (PDOException $exception) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
-        if ($photoPath !== ($current['photo'] ?? null)) deleteUploadedFile($photoPath);
-        if ($method === 'POST' && $exception->getCode() === '23000') {
-            $stmt = $pdo->prepare('SELECT id, deleted_at FROM members WHERE creation_key = :key');
-            $stmt->execute(['key' => $creationKey]);
-            $previous = $stmt->fetch();
-            if ($previous && $previous['deleted_at'] === null) {
-                logServerThrowable($exception, 'Duplicate member creation request reconciled');
-                responseJson(['success' => true, 'duplicate' => true, 'message' => 'Member already created for this request.', 'data' => memberRows($pdo, (int)$previous['id'])]);
-            }
-        }
-        throw $exception;
     } catch (Throwable $exception) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         if ($photoPath !== ($current['photo'] ?? null)) deleteUploadedFile($photoPath);
-        throw $exception;
+        if ($method === 'POST' && $exception instanceof PDOException && $exception->getCode() === '23000') {
+            try {
+                $stmt = $pdo->prepare('SELECT id, deleted_at FROM members WHERE creation_key = :key');
+                $stmt->execute(['key' => $creationKey]);
+                $previous = $stmt->fetch();
+                if ($previous && $previous['deleted_at'] === null) {
+                    error_log($exception->__toString());
+                    responseJson(['success' => true, 'duplicate' => true, 'message' => 'Member already created for this request.', 'data' => memberRows($pdo, (int)$previous['id'])]);
+                }
+                if ($previous) {
+                    error_log($exception->__toString());
+                    responseJson(['success' => false, 'message' => 'This member request was already completed and the member is archived.'], 409);
+                }
+
+                $stmt = $pdo->prepare('SELECT id FROM members WHERE mobile_number = :mobile_number AND deleted_at IS NULL LIMIT 1');
+                $stmt->execute(['mobile_number' => $mobileNumber]);
+                if ($stmt->fetchColumn()) {
+                    error_log($exception->__toString());
+                    responseJson(['success' => false, 'message' => 'A member with this mobile number already exists.'], 409);
+                }
+            } catch (Throwable $reconciliationException) {
+                error_log($reconciliationException->__toString());
+            }
+        }
+        if ($method !== 'POST') throw $exception;
+        error_log($exception->__toString());
+        responseJson(['success' => false, 'message' => $exception->getMessage()], 500);
     }
 
     if ($current && $photoPath !== ($current['photo'] ?? null)) {
         deleteUploadedFile($current['photo']);
     }
-    responseJson(['success' => true, 'message' => $message, 'data' => memberRows($pdo, $memberId)], $status);
+    responseJson(['success' => true, 'message' => $message, 'data' => $savedMember], $status);
 }
 
 if ($method === 'DELETE') {
