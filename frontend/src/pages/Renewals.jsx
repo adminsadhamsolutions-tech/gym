@@ -117,6 +117,9 @@ const Renewals = () => {
   const [saving, setSaving] = useState(false);
   const [whatsappRetry, setWhatsappRetry] = useState(null);
   const [whatsappOpening, setWhatsappOpening] = useState(false);
+  const [whatsappPreparing, setWhatsappPreparing] = useState('');
+  const [markingRenewalSent, setMarkingRenewalSent] = useState(null);
+  const [preparedMessages, setPreparedMessages] = useState({});
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const [selectedImage, setSelectedImage] = useState('');
   const renewalKeyRef = useRef(null);
@@ -377,7 +380,7 @@ const Renewals = () => {
       try {
         await prepareWhatsAppMessage(member.member_id, 'renewal', {}, popup);
         setWhatsappRetry(null);
-        setSuccess('Renewal saved. WhatsApp opened with a prepared message; review and press Send there.');
+        setSuccess('Renewal message prepared in WhatsApp. Status: Pending until you press Send.');
       } catch (messageError) {
         if (popup && !popup.closed) popup.close();
         setWhatsappRetry({ memberId: member.member_id, name: member.full_name });
@@ -395,13 +398,53 @@ const Renewals = () => {
   };
 
   const openPendingReminder = async (row) => {
+    const key = `${row.member_id}:pending_payment`;
+    setWhatsappPreparing(key);
     const popup = window.open('', '_blank');
     try {
       await prepareWhatsAppMessage(row.member_id, 'pending_payment', {}, popup);
-      setSuccess(`WhatsApp opened for ${row.full_name}. Review the reminder and press Send.`);
+      setPreparedMessages((previous) => ({ ...previous, [key]: true }));
+      setSuccess(`Reminder prepared for ${row.full_name}. Status: Pending until you press Send.`);
     } catch (messageError) {
       if (popup && !popup.closed) popup.close();
       setError(messageError.response?.data?.message || messageError.message);
+    } finally {
+      setWhatsappPreparing('');
+    }
+  };
+
+  const openRenewalMessage = async (row) => {
+    const key = `${row.member_id}:renewal`;
+    setWhatsappPreparing(key);
+    const popup = window.open('', '_blank');
+    try {
+      await prepareWhatsAppMessage(row.member_id, 'renewal', {}, popup);
+      setSuccess(`Renewal message prepared for ${row.full_name}. Status: Pending until you press Send.`);
+    } catch (messageError) {
+      if (popup && !popup.closed) popup.close();
+      setError(messageError.response?.data?.message || messageError.message);
+    } finally {
+      setWhatsappPreparing('');
+    }
+  };
+
+  const markRenewalWhatsAppSent = async (item) => {
+    setMarkingRenewalSent(item.id);
+    setError('');
+    try {
+      const response = await axios.post('/whatsapp', {
+        action: 'mark_sent',
+        entity_type: 'renewal',
+        id: item.id,
+      });
+      setHistory((previous) => previous.map((entry) =>
+        entry.id === item.id ? { ...entry, ...response.data.data } : entry
+      ));
+      setSuccess(`WhatsApp message marked as sent for ${item.full_name}.`);
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || requestError.message || 'Unable to update WhatsApp status.');
+    } finally {
+      setMarkingRenewalSent(null);
     }
   };
 
@@ -412,7 +455,7 @@ const Renewals = () => {
     const popup = window.open('', '_blank');
     try {
       await prepareWhatsAppMessage(whatsappRetry.memberId, 'renewal', {}, popup);
-      setSuccess(`WhatsApp opened for ${whatsappRetry.name}. Review the message and press Send.`);
+      setSuccess(`Renewal message prepared for ${whatsappRetry.name}. Status: Pending until you press Send.`);
       setWhatsappRetry(null);
     } catch (messageError) {
       if (popup && !popup.closed) popup.close();
@@ -445,11 +488,15 @@ const Renewals = () => {
           <button
             type="button"
             onClick={() => openPendingReminder(row)}
+            disabled={whatsappPreparing === `${row.member_id}:pending_payment`}
             className={`${btn} bg-emerald-600 hover:bg-emerald-500`}
             aria-label={`Send pending payment reminder to ${row.full_name}`}
           >
-            <FaWhatsapp /> {fullWidth && 'Remind'}
+            <FaWhatsapp /> {whatsappPreparing === `${row.member_id}:pending_payment` ? 'Preparing…' : fullWidth && 'Remind'}
           </button>
+        )}
+        {preparedMessages[`${row.member_id}:pending_payment`] && (
+          <span className="self-center text-xs text-amber-700 dark:text-amber-300">Reminder · Prepared · Pending</span>
         )}
       </>
     );
@@ -631,9 +678,36 @@ const Renewals = () => {
                 <div><div className="text-xs text-slate-500">Status</div><div className="font-medium capitalize">{prettyText(item.payment_status) || '—'}</div></div>
               </div>
               {Number(item.is_latest) === 1 && (
-                <button type="button" onClick={() => openEditRenewal(item)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-medium dark:border-slate-700">
-                  <FaEdit /> Edit dates
-                </button>
+                <div className="grid gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openRenewalMessage(item)}
+                    disabled={whatsappPreparing === `${item.member_id}:renewal`}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    <FaWhatsapp /> {whatsappPreparing === `${item.member_id}:renewal` ? 'Preparing…' : 'Reopen draft'}
+                  </button>
+                  <span className={`rounded-full px-2 py-1 text-center text-xs font-medium ${
+                    item.whatsapp_status === 'sent'
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+                  }`}>
+                    {item.whatsapp_status === 'sent' ? 'Message sent ✓' : 'Not sent yet'}
+                  </span>
+                  {item.whatsapp_status !== 'sent' && (
+                    <button
+                      type="button"
+                      onClick={() => markRenewalWhatsAppSent(item)}
+                      disabled={markingRenewalSent === item.id}
+                      className="inline-flex w-full items-center justify-center rounded-xl bg-sky-600 px-3 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+                    >
+                      {markingRenewalSent === item.id ? 'Saving…' : 'Mark as Sent'}
+                    </button>
+                  )}
+                  <button type="button" onClick={() => openEditRenewal(item)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-medium dark:border-slate-700">
+                    <FaEdit /> Edit dates
+                  </button>
+                </div>
               )}
             </div>
           ))}
@@ -673,7 +747,34 @@ const Renewals = () => {
                   <td className="px-4 py-4 capitalize">{prettyText(item.payment_status)}</td>
                   <td className="px-4 py-4">
                     {Number(item.is_latest) === 1 && (
-                      <button type="button" onClick={() => openEditRenewal(item)} className="rounded-xl border px-3 py-2">Edit dates</button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openRenewalMessage(item)}
+                          disabled={whatsappPreparing === `${item.member_id}:renewal`}
+                          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-white disabled:opacity-50"
+                        >
+                          <FaWhatsapp /> {whatsappPreparing === `${item.member_id}:renewal` ? 'Preparing…' : 'Reopen draft'}
+                        </button>
+                        <span className={`rounded-full px-2 py-1 text-xs font-medium ${
+                          item.whatsapp_status === 'sent'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+                        }`}>
+                          {item.whatsapp_status === 'sent' ? 'Message sent ✓' : 'Not sent yet'}
+                        </span>
+                        {item.whatsapp_status !== 'sent' && (
+                          <button
+                            type="button"
+                            onClick={() => markRenewalWhatsAppSent(item)}
+                            disabled={markingRenewalSent === item.id}
+                            className="rounded-xl bg-sky-600 px-3 py-2 text-white disabled:opacity-50"
+                          >
+                            {markingRenewalSent === item.id ? 'Saving…' : 'Mark as Sent'}
+                          </button>
+                        )}
+                        <button type="button" onClick={() => openEditRenewal(item)} className="rounded-xl border px-3 py-2">Edit dates</button>
+                      </div>
                     )}
                   </td>
                 </tr>

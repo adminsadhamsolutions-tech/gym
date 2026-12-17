@@ -96,6 +96,7 @@ const Members = () => {
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [sendingWhatsapp, setSendingWhatsapp] = useState(null);
+  const [markingWhatsappSent, setMarkingWhatsappSent] = useState(null);
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const [selectedImage, setSelectedImage] = useState('');
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
@@ -173,11 +174,45 @@ const Members = () => {
       const popup = window.open('', '_blank');
       await prepareWhatsAppMessage(member.id, 'pending_payment', {}, popup);
       setOpenedAlerts((previous) => [...previous, member.id]);
-      setSuccessMessage('WhatsApp opened with a prepared reminder. Review it and press Send there.');
+      setSuccessMessage('Reminder prepared in WhatsApp. Status: Pending until you press Send.');
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Unable to prepare WhatsApp reminder.');
     } finally {
       setSendingWhatsapp(null);
+    }
+  };
+
+  const handlePrepareWelcomeMessage = async (member) => {
+    setSendingWhatsapp(member.id);
+    setError('');
+    try {
+      const popup = window.open('', '_blank');
+      await prepareWhatsAppMessage(member.id, 'welcome', {}, popup);
+      setSuccessMessage(`Welcome message prepared for ${member.full_name}. Status: Pending until you press Send.`);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Unable to prepare the welcome message.');
+    } finally {
+      setSendingWhatsapp(null);
+    }
+  };
+
+  const handleMarkWhatsAppSent = async (member) => {
+    setMarkingWhatsappSent(member.id);
+    setError('');
+    try {
+      const response = await axios.post('/whatsapp', {
+        action: 'mark_sent',
+        entity_type: 'member',
+        id: member.id,
+      });
+      setMembers((previous) => previous.map((item) =>
+        item.id === member.id ? { ...item, ...response.data.data } : item
+      ));
+      setSuccessMessage(`WhatsApp message marked as sent for ${member.full_name}.`);
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || requestError.message || 'Unable to update WhatsApp status.');
+    } finally {
+      setMarkingWhatsappSent(null);
     }
   };
 
@@ -212,6 +247,7 @@ const Members = () => {
       fullWidth ? 'w-full' : ''
     }`;
     const showAlert = status.expired && Number(member.remaining_amount) > 0;
+    const whatsappSent = member.whatsapp_status === 'sent';
 
     return (
       <>
@@ -227,6 +263,32 @@ const Members = () => {
         >
           <FaEdit /> Edit
         </Link>
+        <button
+          type="button"
+          onClick={() => handlePrepareWelcomeMessage(member)}
+          disabled={sendingWhatsapp === member.id}
+          className={`${btn} bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50`}
+          aria-label={`Open welcome WhatsApp message for ${member.full_name}`}
+        >
+          <FaWhatsapp /> {sendingWhatsapp === member.id ? 'Preparing…' : 'Reopen draft'}
+        </button>
+        <span className={`self-center rounded-full px-2 py-1 text-center text-xs font-medium ${
+          whatsappSent
+            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+            : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+        } ${fullWidth ? 'col-span-2' : ''}`}>
+          {whatsappSent ? 'Message sent ✓' : 'Not sent yet'}
+        </span>
+        {!whatsappSent && (
+          <button
+            type="button"
+            onClick={() => handleMarkWhatsAppSent(member)}
+            disabled={markingWhatsappSent === member.id}
+            className={`${btn} bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 ${fullWidth ? 'col-span-2' : ''}`}
+          >
+            {markingWhatsappSent === member.id ? 'Saving…' : 'Mark as Sent'}
+          </button>
+        )}
         {showAlert && !openedAlerts.includes(member.id) && (
           <button
             onClick={() => handleSendExpiryAlert(member)}
@@ -237,7 +299,7 @@ const Members = () => {
           </button>
         )}
         {showAlert && openedAlerts.includes(member.id) && (
-          <span className="self-center text-xs text-emerald-600">Opened · send in WhatsApp</span>
+          <span className={`self-center text-xs text-amber-700 dark:text-amber-300 ${fullWidth ? 'col-span-2 text-center' : ''}`}>Reminder · Pending</span>
         )}
         <button
           onClick={() => handleDelete(member.id)}
