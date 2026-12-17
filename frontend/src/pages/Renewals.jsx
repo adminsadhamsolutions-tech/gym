@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FaSearch, FaSync, FaWhatsapp } from 'react-icons/fa';
+import { FaSearch, FaSync, FaWhatsapp, FaEye, FaEdit } from 'react-icons/fa';
 import axios, { BACKEND_ASSET_URL } from '../api/axiosConfig';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
 import Alert from '../components/ui/Alert';
 import Modal from '../components/ui/Modal';
+import ImagePreviewModal from '../components/ui/ImagePreviewModal';
 import { prepareWhatsAppMessage } from '../utils/whatsapp';
 import { createRequestKey } from '../utils/requestKey';
 import Pagination from '../components/ui/Pagination';
@@ -28,12 +29,79 @@ const addDays = (date, count) => {
   return isoDate(result);
 };
 const daysBetween = (start, end) => Math.round((Date.parse(`${end}T00:00:00`) - Date.parse(`${start}T00:00:00`)) / 86400000) + 1;
-const displayDate = (value) => value ? new Date(`${value}T00:00:00`).toLocaleDateString('en-IN') : '—';
+const displayDate = (value) => {
+  if (!value) return '—';
+  const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-IN');
+};
+const buildAssetUrl = (assetPath) =>
+  `${BACKEND_ASSET_URL.replace(/\/+$/, '')}/${String(assetPath).replace(/^\/+/, '')}`;
+const prettyText = (value) => String(value || '').replace(/_/g, ' ');
+
+const renewalStatusClass = (status) =>
+  status === 'overdue'
+    ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+    : status === 'due_today'
+    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+
+const inputClass =
+  'mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900';
+const filterClass =
+  'w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-950';
+
+/* Avatar: square, face-friendly crop, falls back to initial if image fails */
+const Avatar = ({ name, src, sizeClass = 'h-12 w-12', textClass = 'text-base', onClick }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  const initial = (name || '?').charAt(0).toUpperCase();
+
+  if (!src || failed) {
+    return (
+      <div
+        className={`${sizeClass} ${textClass} flex shrink-0 items-center justify-center rounded-2xl bg-slate-200 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300`}
+      >
+        {initial}
+      </div>
+    );
+  }
+
+  const image = (
+    <img
+      src={src}
+      alt={name}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={`${sizeClass} aspect-square shrink-0 rounded-2xl bg-slate-200 object-cover object-top dark:bg-slate-800`}
+    />
+  );
+
+  if (!onClick) return image;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="group relative shrink-0 rounded-2xl focus:outline-none focus:ring-2 focus:ring-sky-400"
+      aria-label={`View photo of ${name}`}
+    >
+      {image}
+      <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/30 opacity-0 transition group-hover:opacity-100">
+        <FaEye className="text-white" />
+      </span>
+    </button>
+  );
+};
 
 const Renewals = () => {
   const [members, setMembers] = useState([]);
   const [history, setHistory] = useState([]);
   const [packages, setPackages] = useState([]);
+  const [photoMap, setPhotoMap] = useState({});
   const [search, setSearch] = useState('');
   const [period, setPeriod] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -49,23 +117,14 @@ const Renewals = () => {
   const [saving, setSaving] = useState(false);
   const [whatsappRetry, setWhatsappRetry] = useState(null);
   const [whatsappOpening, setWhatsappOpening] = useState(false);
+  const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
+  const [selectedImage, setSelectedImage] = useState('');
   const renewalKeyRef = useRef(null);
   const [sortBy, setSortBy] = useState('date');
   const [page, setPage] = useState(1);
   const [historyPage, setHistoryPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [renewalForm, setRenewalForm] = useState({ package_id: '', package_name: '', start_date: '', duration_days: '', new_end_date: '', membership_amount: '', cash_amount: '', online_amount: '', transaction_date: isoDate(new Date()), payment_due_date: '', notes: '' });
-
-  const loadData = async () => {
-    const [membersResponse, historyResponse, packagesResponse] = await Promise.all([
-      axios.get('/renewals', { params: { view: 'due', from: range.from || undefined, to: range.to || undefined, status: statusFilter } }),
-      axios.get('/renewals'),
-      axios.get('/packages'),
-    ]);
-    setMembers(membersResponse.data.data || []);
-    setHistory(historyResponse.data.data || []);
-    setPackages(packagesResponse.data.data || []);
-  };
 
   const range = useMemo(() => {
     const now = new Date();
@@ -86,6 +145,29 @@ const Renewals = () => {
     return { from: '', to: '' };
   }, [period, from, to]);
 
+  const loadData = async () => {
+    const [membersResponse, historyResponse, packagesResponse] = await Promise.all([
+      axios.get('/renewals', { params: { view: 'due', from: range.from || undefined, to: range.to || undefined, status: statusFilter } }),
+      axios.get('/renewals'),
+      axios.get('/packages'),
+    ]);
+    setMembers(membersResponse.data.data || []);
+    setHistory(historyResponse.data.data || []);
+    setPackages(packagesResponse.data.data || []);
+
+    /* Photo fallback: if /renewals does not return `photo`, take it from /members */
+    try {
+      const memberList = await axios.get('/members');
+      const map = {};
+      (memberList.data?.data || []).forEach((item) => {
+        if (item.photo) map[item.id] = item.photo;
+      });
+      setPhotoMap(map);
+    } catch {
+      /* photos are optional, ignore */
+    }
+  };
+
   useEffect(() => {
     setLoading(true);
     loadData()
@@ -94,6 +176,17 @@ const Renewals = () => {
   // loadData uses the current range and should refresh when the filter changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range.from, range.to, statusFilter]);
+
+  const photoFor = (row) => {
+    const photo = row?.photo || photoMap[row?.member_id] || photoMap[row?.id];
+    return photo ? buildAssetUrl(photo) : null;
+  };
+
+  const handleViewImage = (url) => {
+    if (!url) return;
+    setSelectedImage(url);
+    setImagePreviewOpen(true);
+  };
 
   const filteredMembers = useMemo(() => members.filter((item) => [item.full_name, item.mobile_number, item.package_name]
     .some((value) => String(value || '').toLowerCase().includes(search.toLowerCase())))
@@ -307,6 +400,7 @@ const Renewals = () => {
       await prepareWhatsAppMessage(row.member_id, 'pending_payment', {}, popup);
       setSuccess(`WhatsApp opened for ${row.full_name}. Review the reminder and press Send.`);
     } catch (messageError) {
+      if (popup && !popup.closed) popup.close();
       setError(messageError.response?.data?.message || messageError.message);
     }
   };
@@ -321,113 +415,377 @@ const Renewals = () => {
       setSuccess(`WhatsApp opened for ${whatsappRetry.name}. Review the message and press Send.`);
       setWhatsappRetry(null);
     } catch (messageError) {
+      if (popup && !popup.closed) popup.close();
       setError(messageError.response?.data?.message || messageError.message || 'Unable to prepare the renewal message.');
     } finally {
       setWhatsappOpening(false);
     }
   };
 
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingRenewal(null);
+  };
+
+  /* Action buttons for a due row (used in table and mobile cards) */
+  const renderDueActions = (row, fullWidth = false) => {
+    const btn = `inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-medium text-white transition disabled:opacity-50 ${fullWidth ? 'w-full' : ''}`;
+    const hasDue = Number(row.remaining_amount) > 0;
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => openRenewal(row)}
+          disabled={loadingMemberId === row.member_id}
+          className={`${btn} bg-sky-600 hover:bg-sky-500 ${fullWidth && !hasDue ? 'col-span-2' : ''}`}
+        >
+          <FaSync /> {loadingMemberId === row.member_id ? 'Loading…' : 'Renew'}
+        </button>
+        {hasDue && (
+          <button
+            type="button"
+            onClick={() => openPendingReminder(row)}
+            className={`${btn} bg-emerald-600 hover:bg-emerald-500`}
+            aria-label={`Send pending payment reminder to ${row.full_name}`}
+          >
+            <FaWhatsapp /> {fullWidth && 'Remind'}
+          </button>
+        )}
+      </>
+    );
+  };
+
   if (loading) return <Loader />;
+
+  const modalPhoto = member ? photoFor(member) : null;
 
   return (
     <Layout>
       <div className="mb-6">
-        <h2 className="text-3xl font-semibold">Renewals</h2>
-        <p className="mt-2 text-slate-500">Filter upcoming and past membership end dates and save renewal history.</p>
+        <h2 className="text-2xl font-semibold text-slate-900 dark:text-slate-100 sm:text-3xl">Renewals</h2>
+        <p className="mt-2 text-sm text-slate-500 sm:text-base">Filter upcoming and past membership end dates and save renewal history.</p>
       </div>
       {error && <Alert type="error" message={error} onClose={() => setError('')} />}
       {success && <Alert type="success" message={success} onClose={() => setSuccess('')} />}
-      {whatsappRetry && <button type="button" onClick={retryRenewalWhatsApp} disabled={whatsappOpening} className="mb-5 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-50">
-        {whatsappOpening ? 'Preparing WhatsApp…' : `Open renewal WhatsApp for ${whatsappRetry.name}`}
-      </button>}
+      {whatsappRetry && (
+        <button
+          type="button"
+          onClick={retryRenewalWhatsApp}
+          disabled={whatsappOpening}
+          className="mb-5 w-full rounded-xl bg-emerald-600 px-4 py-3 font-semibold text-white disabled:opacity-50 sm:w-auto"
+        >
+          {whatsappOpening ? 'Preparing WhatsApp…' : `Open renewal WhatsApp for ${whatsappRetry.name}`}
+        </button>
+      )}
 
-      <div className="mb-5 grid gap-3 lg:grid-cols-[1fr_190px_190px_1fr_1fr]">
-        <div className="relative"><FaSearch className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, phone, package" className="w-full rounded-2xl border border-slate-200 bg-white py-3 pl-11 pr-4 dark:border-slate-700 dark:bg-slate-950" /></div>
-        <select value={period} onChange={(event) => setPeriod(event.target.value)} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-950">
+      {/* Filters */}
+      <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="relative sm:col-span-2 lg:col-span-4">
+          <FaSearch className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, phone, package" className={`${filterClass} pl-11`} />
+        </div>
+        <select value={period} onChange={(event) => setPeriod(event.target.value)} className={filterClass} aria-label="Renewal period">
           <option value="all">All renewal dates</option><option value="today">Today</option><option value="tomorrow">Tomorrow</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom date range</option>
         </select>
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-950" aria-label="Filter renewal status">
+        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className={filterClass} aria-label="Filter renewal status">
           <option value="all">All statuses</option><option value="upcoming">Upcoming</option><option value="due_today">Due today</option><option value="overdue">Overdue</option>
         </select>
-        {period === 'custom' && <>
-          <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-950" aria-label="Renewal date from" />
-          <input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-950" aria-label="Renewal date to" />
-        </>}
-        <select value={sortBy} onChange={(event) => setSortBy(event.target.value)} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-950" aria-label="Sort renewals">
+        <select value={sortBy} onChange={(event) => setSortBy(event.target.value)} className={filterClass} aria-label="Sort renewals">
           <option value="date">Renewal date</option><option value="amount">Highest amount</option>
         </select>
+        {period === 'custom' && (
+          <>
+            <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className={filterClass} aria-label="Renewal date from" />
+            <input type="date" value={to} onChange={(event) => setTo(event.target.value)} className={filterClass} aria-label="Renewal date to" />
+          </>
+        )}
       </div>
 
-      <div className="mb-3 rounded-2xl bg-sky-50 p-4 text-sky-900 dark:bg-sky-950 dark:text-sky-100">
+      <div className="mb-3 rounded-2xl bg-sky-50 p-4 text-sm text-sky-900 dark:bg-sky-950 dark:text-sky-100 sm:text-base">
         Renewals due in the selected range: <strong>{filteredMembers.length}</strong>
         {range.from && range.to && range.from === range.to && <span> · {displayDate(range.from)}</span>}
       </div>
-      <div className="mb-8 overflow-x-auto rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
-        <table className="min-w-full text-left text-sm">
-          <thead className="bg-slate-50 dark:bg-slate-900"><tr><th className="px-4 py-4">Member / Phone</th><th className="px-4 py-4">Package</th><th className="px-4 py-4">Starts</th><th className="px-4 py-4">Ends / Due</th><th className="px-4 py-4">Renewal status</th><th className="px-4 py-4">Amount</th><th className="px-4 py-4">Due</th><th className="px-4 py-4">Payment status</th><th className="px-4 py-4">Actions</th></tr></thead>
-          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-            {visibleMembers.map((row) => <tr key={row.member_id}>
-              <td className="px-4 py-4"><strong>{row.full_name}</strong><div className="text-xs text-slate-500">{row.mobile_number}</div></td><td className="px-4 py-4">{row.package_name || '—'}</td>
-              <td className="px-4 py-4">{displayDate(row.start_date || row.joining_date)}</td><td className="px-4 py-4">{displayDate(row.end_date)}</td>
-              <td className={`px-4 py-4 capitalize ${row.renewal_status === 'overdue' ? 'font-semibold text-red-600' : row.renewal_status === 'due_today' ? 'font-semibold text-amber-600' : 'text-emerald-600'}`}>{String(row.renewal_status || '').replace('_', ' ')}</td>
-              <td className="px-4 py-4">₹{Number(row.amount).toFixed(2)}</td><td className="px-4 py-4 text-red-600">₹{Number(row.remaining_amount).toFixed(2)}</td><td className="px-4 py-4 capitalize">{row.payment_status.replace('_', ' ')}</td>
-              <td className="px-4 py-4"><div className="flex gap-2"><button type="button" onClick={() => openRenewal(row)} disabled={loadingMemberId === row.member_id} className="rounded-xl bg-sky-600 px-3 py-2 text-white disabled:opacity-50"><FaSync className="mr-1 inline" />{loadingMemberId === row.member_id ? 'Loading…' : 'Renew'}</button>{Number(row.remaining_amount) > 0 && <button type="button" onClick={() => openPendingReminder(row)} className="rounded-xl bg-emerald-600 px-3 py-2 text-white"><FaWhatsapp /></button>}</div></td>
-            </tr>)}
-            {!filteredMembers.length && <tr><td colSpan="9" className="px-4 py-10 text-center text-slate-500">No members with renewal dates in this range.</td></tr>}
-          </tbody>
-        </table>
-        <Pagination page={page} pageSize={pageSize} total={filteredMembers.length} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); setHistoryPage(1); }} />
-      </div>
 
-      <h3 className="mb-3 text-xl font-semibold">Completed renewal history</h3>
-      <div className="overflow-x-auto rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
-        <table className="min-w-full text-left text-sm">
-          <thead className="bg-slate-50 dark:bg-slate-900"><tr><th className="px-4 py-4">Renewed on</th><th className="px-4 py-4">Member</th><th className="px-4 py-4">Package</th><th className="px-4 py-4">Starting</th><th className="px-4 py-4">Ending</th><th className="px-4 py-4">Duration</th><th className="px-4 py-4">Amount</th><th className="px-4 py-4">Status</th><th className="px-4 py-4">Action</th></tr></thead>
-          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-            {visibleHistory.map((item) => <tr key={item.id}><td className="px-4 py-4">{new Date(item.renewal_date).toLocaleDateString('en-IN')}</td><td className="px-4 py-4">{item.full_name}<div className="text-xs text-slate-500">{item.mobile_number}</div></td><td className="px-4 py-4">{item.package_name || '—'}</td><td className="px-4 py-4">{displayDate(item.start_date)}</td><td className="px-4 py-4">{displayDate(item.new_end_date)}</td><td className="px-4 py-4">{item.duration_days || '—'} days</td><td className="px-4 py-4">₹{Number(item.amount).toFixed(2)} / ₹{Number(item.membership_amount || 0).toFixed(2)}</td><td className="px-4 py-4 capitalize">{item.payment_status.replace('_', ' ')}</td><td className="px-4 py-4">{Number(item.is_latest) === 1 && <button type="button" onClick={() => openEditRenewal(item)} className="rounded-xl border px-3 py-2">Edit dates</button>}</td></tr>)}
-            {!history.length && <tr><td colSpan="9" className="px-4 py-8 text-center text-slate-500">No renewal history yet.</td></tr>}
-          </tbody>
-        </table>
-        <Pagination page={historyPage} pageSize={pageSize} total={history.length} onPageChange={setHistoryPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); setHistoryPage(1); }} />
-      </div>
+      {/* ===== DUE LIST ===== */}
+      <div className="mb-8 overflow-hidden rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
+        {/* Mobile cards */}
+        <div className="divide-y divide-slate-200 dark:divide-slate-800 md:hidden">
+          {!filteredMembers.length && (
+            <div className="px-4 py-8 text-center text-slate-500">No members with renewal dates in this range.</div>
+          )}
+          {visibleMembers.map((row) => (
+            <div key={row.member_id} className="grid gap-4 p-4">
+              <div className="flex items-start gap-3">
+                <Avatar
+                  name={row.full_name}
+                  src={photoFor(row)}
+                  sizeClass="h-16 w-16"
+                  textClass="text-xl"
+                  onClick={photoFor(row) ? () => handleViewImage(photoFor(row)) : undefined}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-slate-900 dark:text-white">{row.full_name}</div>
+                      <div className="text-sm text-slate-500">{row.mobile_number}</div>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold capitalize ${renewalStatusClass(row.renewal_status)}`}>
+                      {prettyText(row.renewal_status)}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-sm text-slate-700 dark:text-slate-300">{row.package_name || '—'}</div>
+                </div>
+              </div>
 
-      {member && <Modal isOpen={modalOpen} onClose={() => { setModalOpen(false); setEditingRenewal(null); }} title={`${editingRenewal ? 'Edit renewal dates' : 'Renew membership'} · ${member.full_name}`} size="lg">
-        <form onSubmit={handleRenew} className="grid gap-4 md:grid-cols-2">
-          {!editingRenewal && <div className={`grid gap-4 rounded-xl bg-slate-50 p-4 dark:bg-slate-900 md:col-span-2 ${member.photo ? 'md:grid-cols-[auto_1fr]' : ''}`}>
-            {member.photo && <img src={`${BACKEND_ASSET_URL.replace(/\/+$/, '')}/${String(member.photo).replace(/^\/+/, '')}`} alt={`${member.full_name}`} className="h-24 w-24 rounded-xl object-cover" />}
-            <div className="grid gap-2 text-sm sm:grid-cols-2">
-              <div><span className="text-slate-500">Member</span><div className="font-semibold">{member.full_name}</div></div>
-              <div><span className="text-slate-500">Phone</span><div className="font-semibold">{member.mobile_number || '—'}</div></div>
-              <div><span className="text-slate-500">Joining date</span><div className="font-semibold">{displayDate(member.joining_date)}</div></div>
-              <div><span className="text-slate-500">Current membership</span><div className="font-semibold">{displayDate(member.start_date || member.joining_date)} – {displayDate(member.end_date)}</div></div>
-              <div><span className="text-slate-500">Current package</span><div className="font-semibold">{member.package_name || '—'}</div></div>
-              <div><span className="text-slate-500">Current membership total</span><div className="font-semibold">₹{Number(member.membership_amount || 0).toFixed(2)}</div></div>
-              <div><span className="text-slate-500">Paid to date</span><div className="font-semibold">₹{Number(member.paid_amount || 0).toFixed(2)}</div></div>
-              <div><span className="text-slate-500">Current outstanding</span><div className="font-semibold">₹{Number(member.remaining_amount || 0).toFixed(2)}</div></div>
-              <div><span className="text-slate-500">Current payment due date</span><div className="font-semibold">{displayDate(member.payment_due_date)}</div></div>
+              <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-3 text-sm dark:bg-slate-900">
+                <div><div className="text-xs text-slate-500">Starts</div><div className="font-medium">{displayDate(row.start_date || row.joining_date)}</div></div>
+                <div><div className="text-xs text-slate-500">Ends / Due</div><div className="font-medium">{displayDate(row.end_date)}</div></div>
+                <div><div className="text-xs text-slate-500">Amount</div><div className="font-medium">₹{Number(row.amount).toFixed(2)}</div></div>
+                <div><div className="text-xs text-slate-500">Due</div><div className="font-medium text-red-600">₹{Number(row.remaining_amount).toFixed(2)}</div></div>
+                <div className="col-span-2"><div className="text-xs text-slate-500">Payment status</div><div className="font-medium capitalize">{prettyText(row.payment_status) || '—'}</div></div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">{renderDueActions(row, true)}</div>
             </div>
-          </div>}
-          {!editingRenewal && <>
-            <label className="text-sm">Package<select value={renewalForm.package_id || 'manual'} onChange={(event) => updateRenewalPackage(event.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900"><option value="manual">Manual / Custom Package</option>{packages.map((item) => <option key={item.id} value={item.id}>{item.name} · ₹{item.price} · {item.duration_days} days</option>)}</select></label>
-            <label className="text-sm">Package name<input value={renewalForm.package_name} onChange={(event) => updateRenewalPackageDetail('package_name', event.target.value)} required className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-            <label className="text-sm">Package price / membership total<input type="number" min="0" step="0.01" value={renewalForm.membership_amount} onChange={(event) => updateRenewalPackageDetail('membership_amount', event.target.value)} required className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-          </>}
-          <label className="text-sm">Starting date<input type="date" value={renewalForm.start_date} onChange={(event) => { const date = event.target.value; setRenewalForm((previous) => ({ ...previous, start_date: date, new_end_date: addDays(date, previous.duration_days), payment_due_date: addDays(date, previous.duration_days) })); }} required className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-          <label className="text-sm">Validity (days)<input type="number" min="1" value={renewalForm.duration_days} onChange={(event) => updateRenewalPackageDetail('duration_days', event.target.value)} required className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-          <label className="text-sm">Ending date<input type="date" value={renewalForm.new_end_date} onChange={(event) => { const date = event.target.value; setRenewalForm((previous) => ({ ...previous, package_id: 'manual', new_end_date: date, duration_days: previous.start_date && date ? daysBetween(previous.start_date, date) : previous.duration_days })); }} required className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-          {!editingRenewal && <>
-            <label className="text-sm">Payment due date<input type="date" value={renewalForm.payment_due_date} onChange={(event) => setRenewalForm((previous) => ({ ...previous, payment_due_date: event.target.value }))} className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-            <label className="text-sm">Payment received date<input type="date" value={renewalForm.transaction_date} onChange={(event) => setRenewalForm((previous) => ({ ...previous, transaction_date: event.target.value }))} required className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-            <label className="text-sm">Cash received<input type="number" min="0" step="0.01" value={renewalForm.cash_amount} onChange={(event) => setRenewalForm((previous) => ({ ...previous, cash_amount: event.target.value }))} className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-            <label className="text-sm">Online received<input type="number" min="0" step="0.01" value={renewalForm.online_amount} onChange={(event) => setRenewalForm((previous) => ({ ...previous, online_amount: event.target.value }))} className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-            <p className="text-sm text-slate-500 md:col-span-2">Payment purpose: Renewal. Split cash and online amounts are saved as separate history entries under one receipt.</p>
-          </>}
-          <label className="text-sm md:col-span-2">Notes<textarea rows="2" value={renewalForm.notes} onChange={(event) => setRenewalForm((previous) => ({ ...previous, notes: event.target.value }))} className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" /></label>
-          {!editingRenewal && <div className="rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-900 md:col-span-2">Validity: {renewalForm.duration_days || 0} days · Total: ₹{Number(renewalForm.membership_amount || 0).toFixed(2)} · Received: ₹{(Number(renewalForm.cash_amount || 0) + Number(renewalForm.online_amount || 0)).toFixed(2)} · Outstanding after payment: ₹{Math.max(Number(renewalForm.membership_amount || 0) - Number(renewalForm.cash_amount || 0) - Number(renewalForm.online_amount || 0), 0).toFixed(2)}</div>}
-          {editingRenewal && <p className="md:col-span-2 text-sm text-slate-500">Payment amounts and earlier renewal records are not changed when membership dates are edited.</p>}
-          <div className="flex gap-3 md:col-span-2"><button type="submit" disabled={saving} className="flex-1 rounded-xl bg-sky-600 px-4 py-3 font-semibold text-white disabled:opacity-50">{saving ? 'Saving…' : editingRenewal ? 'Save changes' : 'Save renewal'}</button><button type="button" onClick={() => { setModalOpen(false); setEditingRenewal(null); }} className="rounded-xl border px-4 py-3">Cancel</button></div>
-        </form>
-      </Modal>}
+          ))}
+        </div>
+
+        {/* Tablet / desktop table */}
+        <div className="hidden overflow-x-auto md:block">
+          <table className="min-w-full text-left text-sm">
+            <thead className="bg-slate-50 dark:bg-slate-900">
+              <tr>
+                <th className="px-4 py-4">Member / Phone</th><th className="px-4 py-4">Package</th><th className="px-4 py-4">Starts</th><th className="px-4 py-4">Ends / Due</th><th className="px-4 py-4">Renewal status</th><th className="px-4 py-4">Amount</th><th className="px-4 py-4">Due</th><th className="px-4 py-4">Payment status</th><th className="px-4 py-4">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {visibleMembers.map((row) => (
+                <tr key={row.member_id} className="transition hover:bg-slate-50 dark:hover:bg-slate-900/50">
+                  <td className="px-4 py-4">
+                    <div className="flex items-center gap-3">
+                      <Avatar
+                        name={row.full_name}
+                        src={photoFor(row)}
+                        sizeClass="h-14 w-14"
+                        onClick={photoFor(row) ? () => handleViewImage(photoFor(row)) : undefined}
+                      />
+                      <div>
+                        <strong>{row.full_name}</strong>
+                        <div className="text-xs text-slate-500">{row.mobile_number}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-4">{row.package_name || '—'}</td>
+                  <td className="px-4 py-4">{displayDate(row.start_date || row.joining_date)}</td>
+                  <td className="px-4 py-4">{displayDate(row.end_date)}</td>
+                  <td className="px-4 py-4">
+                    <span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold capitalize ${renewalStatusClass(row.renewal_status)}`}>
+                      {prettyText(row.renewal_status)}
+                    </span>
+                  </td>
+                  <td className="px-4 py-4">₹{Number(row.amount).toFixed(2)}</td>
+                  <td className="px-4 py-4 text-red-600">₹{Number(row.remaining_amount).toFixed(2)}</td>
+                  <td className="px-4 py-4 capitalize">{prettyText(row.payment_status) || '—'}</td>
+                  <td className="px-4 py-4"><div className="flex gap-2">{renderDueActions(row)}</div></td>
+                </tr>
+              ))}
+              {!filteredMembers.length && (
+                <tr><td colSpan="9" className="px-4 py-10 text-center text-slate-500">No members with renewal dates in this range.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="overflow-x-auto border-t border-slate-200 dark:border-slate-800">
+          <Pagination page={page} pageSize={pageSize} total={filteredMembers.length} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); setHistoryPage(1); }} />
+        </div>
+      </div>
+
+      {/* ===== HISTORY ===== */}
+      <h3 className="mb-3 text-lg font-semibold sm:text-xl">Completed renewal history</h3>
+      <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
+        {/* Mobile cards */}
+        <div className="divide-y divide-slate-200 dark:divide-slate-800 md:hidden">
+          {!history.length && <div className="px-4 py-8 text-center text-slate-500">No renewal history yet.</div>}
+          {visibleHistory.map((item) => (
+            <div key={item.id} className="grid gap-4 p-4">
+              <div className="flex items-start gap-3">
+                <Avatar
+                  name={item.full_name}
+                  src={photoFor(item)}
+                  sizeClass="h-14 w-14"
+                  onClick={photoFor(item) ? () => handleViewImage(photoFor(item)) : undefined}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-semibold text-slate-900 dark:text-white">{item.full_name}</div>
+                  <div className="text-sm text-slate-500">{item.mobile_number}</div>
+                  <div className="mt-1 text-sm text-slate-700 dark:text-slate-300">{item.package_name || '—'}</div>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-3 text-sm dark:bg-slate-900">
+                <div><div className="text-xs text-slate-500">Renewed on</div><div className="font-medium">{displayDate(item.renewal_date)}</div></div>
+                <div><div className="text-xs text-slate-500">Duration</div><div className="font-medium">{item.duration_days || '—'} days</div></div>
+                <div><div className="text-xs text-slate-500">Starting</div><div className="font-medium">{displayDate(item.start_date)}</div></div>
+                <div><div className="text-xs text-slate-500">Ending</div><div className="font-medium">{displayDate(item.new_end_date)}</div></div>
+                <div><div className="text-xs text-slate-500">Paid / Total</div><div className="font-medium">₹{Number(item.amount).toFixed(2)} / ₹{Number(item.membership_amount || 0).toFixed(2)}</div></div>
+                <div><div className="text-xs text-slate-500">Status</div><div className="font-medium capitalize">{prettyText(item.payment_status) || '—'}</div></div>
+              </div>
+              {Number(item.is_latest) === 1 && (
+                <button type="button" onClick={() => openEditRenewal(item)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-medium dark:border-slate-700">
+                  <FaEdit /> Edit dates
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Tablet / desktop table */}
+        <div className="hidden overflow-x-auto md:block">
+          <table className="min-w-full text-left text-sm">
+            <thead className="bg-slate-50 dark:bg-slate-900">
+              <tr>
+                <th className="px-4 py-4">Renewed on</th><th className="px-4 py-4">Member</th><th className="px-4 py-4">Package</th><th className="px-4 py-4">Starting</th><th className="px-4 py-4">Ending</th><th className="px-4 py-4">Duration</th><th className="px-4 py-4">Amount</th><th className="px-4 py-4">Status</th><th className="px-4 py-4">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {visibleHistory.map((item) => (
+                <tr key={item.id}>
+                  <td className="px-4 py-4">{displayDate(item.renewal_date)}</td>
+                  <td className="px-4 py-4">
+                    <div className="flex items-center gap-3">
+                      <Avatar
+                        name={item.full_name}
+                        src={photoFor(item)}
+                        sizeClass="h-12 w-12"
+                        onClick={photoFor(item) ? () => handleViewImage(photoFor(item)) : undefined}
+                      />
+                      <div>
+                        {item.full_name}
+                        <div className="text-xs text-slate-500">{item.mobile_number}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-4">{item.package_name || '—'}</td>
+                  <td className="px-4 py-4">{displayDate(item.start_date)}</td>
+                  <td className="px-4 py-4">{displayDate(item.new_end_date)}</td>
+                  <td className="px-4 py-4">{item.duration_days || '—'} days</td>
+                  <td className="px-4 py-4">₹{Number(item.amount).toFixed(2)} / ₹{Number(item.membership_amount || 0).toFixed(2)}</td>
+                  <td className="px-4 py-4 capitalize">{prettyText(item.payment_status)}</td>
+                  <td className="px-4 py-4">
+                    {Number(item.is_latest) === 1 && (
+                      <button type="button" onClick={() => openEditRenewal(item)} className="rounded-xl border px-3 py-2">Edit dates</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {!history.length && (
+                <tr><td colSpan="9" className="px-4 py-8 text-center text-slate-500">No renewal history yet.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="overflow-x-auto border-t border-slate-200 dark:border-slate-800">
+          <Pagination page={historyPage} pageSize={pageSize} total={history.length} onPageChange={setHistoryPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); setHistoryPage(1); }} />
+        </div>
+      </div>
+
+      {/* Image Preview Modal */}
+      <ImagePreviewModal
+        isOpen={imagePreviewOpen}
+        onClose={() => setImagePreviewOpen(false)}
+        imageUrl={selectedImage}
+        title="Member Profile Photo"
+      />
+
+      {/* Renew / Edit Modal */}
+      {member && (
+        <Modal isOpen={modalOpen} onClose={closeModal} title={`${editingRenewal ? 'Edit renewal dates' : 'Renew membership'} · ${member.full_name}`} size="lg">
+          <form onSubmit={handleRenew} className="grid gap-4 md:grid-cols-2">
+            {!editingRenewal && (
+              <div className="grid gap-4 rounded-xl bg-slate-50 p-4 dark:bg-slate-900 md:col-span-2 sm:grid-cols-[auto_1fr]">
+                <div className="flex justify-center sm:block">
+                  <Avatar
+                    name={member.full_name}
+                    src={modalPhoto}
+                    sizeClass="h-24 w-24"
+                    textClass="text-3xl"
+                    onClick={modalPhoto ? () => handleViewImage(modalPhoto) : undefined}
+                  />
+                </div>
+                <div className="grid gap-3 text-sm sm:grid-cols-2">
+                  <div><span className="text-slate-500">Member</span><div className="break-words font-semibold">{member.full_name}</div></div>
+                  <div><span className="text-slate-500">Phone</span><div className="font-semibold">{member.mobile_number || '—'}</div></div>
+                  <div><span className="text-slate-500">Joining date</span><div className="font-semibold">{displayDate(member.joining_date)}</div></div>
+                  <div><span className="text-slate-500">Current membership</span><div className="font-semibold">{displayDate(member.start_date || member.joining_date)} – {displayDate(member.end_date)}</div></div>
+                  <div><span className="text-slate-500">Current package</span><div className="font-semibold">{member.package_name || '—'}</div></div>
+                  <div><span className="text-slate-500">Current membership total</span><div className="font-semibold">₹{Number(member.membership_amount || 0).toFixed(2)}</div></div>
+                  <div><span className="text-slate-500">Paid to date</span><div className="font-semibold">₹{Number(member.paid_amount || 0).toFixed(2)}</div></div>
+                  <div><span className="text-slate-500">Current outstanding</span><div className="font-semibold">₹{Number(member.remaining_amount || 0).toFixed(2)}</div></div>
+                  <div><span className="text-slate-500">Current payment due date</span><div className="font-semibold">{displayDate(member.payment_due_date)}</div></div>
+                </div>
+              </div>
+            )}
+            {!editingRenewal && (
+              <>
+                <label className="text-sm">Package
+                  <select value={renewalForm.package_id || 'manual'} onChange={(event) => updateRenewalPackage(event.target.value)} className={inputClass}>
+                    <option value="manual">Manual / Custom Package</option>
+                    {packages.map((item) => <option key={item.id} value={item.id}>{item.name} · ₹{item.price} · {item.duration_days} days</option>)}
+                  </select>
+                </label>
+                <label className="text-sm">Package name
+                  <input value={renewalForm.package_name} onChange={(event) => updateRenewalPackageDetail('package_name', event.target.value)} required className={inputClass} />
+                </label>
+                <label className="text-sm">Package price / membership total
+                  <input type="number" min="0" step="0.01" value={renewalForm.membership_amount} onChange={(event) => updateRenewalPackageDetail('membership_amount', event.target.value)} required className={inputClass} />
+                </label>
+              </>
+            )}
+            <label className="text-sm">Starting date
+              <input type="date" value={renewalForm.start_date} onChange={(event) => { const date = event.target.value; setRenewalForm((previous) => ({ ...previous, start_date: date, new_end_date: addDays(date, previous.duration_days), payment_due_date: addDays(date, previous.duration_days) })); }} required className={inputClass} />
+            </label>
+            <label className="text-sm">Validity (days)
+              <input type="number" min="1" value={renewalForm.duration_days} onChange={(event) => updateRenewalPackageDetail('duration_days', event.target.value)} required className={inputClass} />
+            </label>
+            <label className="text-sm">Ending date
+              <input type="date" value={renewalForm.new_end_date} onChange={(event) => { const date = event.target.value; setRenewalForm((previous) => ({ ...previous, package_id: 'manual', new_end_date: date, duration_days: previous.start_date && date ? daysBetween(previous.start_date, date) : previous.duration_days })); }} required className={inputClass} />
+            </label>
+            {!editingRenewal && (
+              <>
+                <label className="text-sm">Payment due date
+                  <input type="date" value={renewalForm.payment_due_date} onChange={(event) => setRenewalForm((previous) => ({ ...previous, payment_due_date: event.target.value }))} className={inputClass} />
+                </label>
+                <label className="text-sm">Payment received date
+                  <input type="date" value={renewalForm.transaction_date} onChange={(event) => setRenewalForm((previous) => ({ ...previous, transaction_date: event.target.value }))} required className={inputClass} />
+                </label>
+                <label className="text-sm">Cash received
+                  <input type="number" min="0" step="0.01" value={renewalForm.cash_amount} onChange={(event) => setRenewalForm((previous) => ({ ...previous, cash_amount: event.target.value }))} className={inputClass} />
+                </label>
+                <label className="text-sm">Online received
+                  <input type="number" min="0" step="0.01" value={renewalForm.online_amount} onChange={(event) => setRenewalForm((previous) => ({ ...previous, online_amount: event.target.value }))} className={inputClass} />
+                </label>
+                <p className="text-sm text-slate-500 md:col-span-2">Payment purpose: Renewal. Split cash and online amounts are saved as separate history entries under one receipt.</p>
+              </>
+            )}
+            <label className="text-sm md:col-span-2">Notes
+              <textarea rows="2" value={renewalForm.notes} onChange={(event) => setRenewalForm((previous) => ({ ...previous, notes: event.target.value }))} className={inputClass} />
+            </label>
+            {!editingRenewal && (
+              <div className="rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-900 md:col-span-2">
+                Validity: {renewalForm.duration_days || 0} days · Total: ₹{Number(renewalForm.membership_amount || 0).toFixed(2)} · Received: ₹{(Number(renewalForm.cash_amount || 0) + Number(renewalForm.online_amount || 0)).toFixed(2)} · Outstanding after payment: ₹{Math.max(Number(renewalForm.membership_amount || 0) - Number(renewalForm.cash_amount || 0) - Number(renewalForm.online_amount || 0), 0).toFixed(2)}
+              </div>
+            )}
+            {editingRenewal && <p className="text-sm text-slate-500 md:col-span-2">Payment amounts and earlier renewal records are not changed when membership dates are edited.</p>}
+            <div className="flex flex-col gap-3 sm:flex-row md:col-span-2">
+              <button type="submit" disabled={saving} className="flex-1 rounded-xl bg-sky-600 px-4 py-3 font-semibold text-white disabled:opacity-50">
+                {saving ? 'Saving…' : editingRenewal ? 'Save changes' : 'Save renewal'}
+              </button>
+              <button type="button" onClick={closeModal} className="rounded-xl border px-4 py-3">Cancel</button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </Layout>
   );
 };
