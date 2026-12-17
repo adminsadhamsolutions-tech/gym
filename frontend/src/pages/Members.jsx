@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FaPlus, FaSearch, FaTrashAlt, FaEdit, FaWhatsapp, FaEye, FaCheckCircle, FaExclamationTriangle, FaRedo } from 'react-icons/fa';
+import { FaPlus, FaSearch, FaTrashAlt, FaEdit, FaWhatsapp, FaEye } from 'react-icons/fa';
 import axios, { BACKEND_ASSET_URL } from '../api/axiosConfig';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
@@ -9,16 +9,6 @@ import ImagePreviewModal from '../components/ui/ImagePreviewModal';
 import Modal from '../components/ui/Modal';
 import Pagination from '../components/ui/Pagination';
 import { prepareWhatsAppMessage } from '../utils/whatsapp';
-
-const ALERT_STORAGE_KEY = 'member_alert_status';
-
-const loadAlertStatus = () => {
-  try {
-    return JSON.parse(localStorage.getItem(ALERT_STORAGE_KEY)) || {};
-  } catch {
-    return {};
-  }
-};
 
 const localDate = () => {
   const date = new Date();
@@ -112,7 +102,7 @@ const Members = () => {
   const [selectedMember, setSelectedMember] = useState(null);
   const [memberPayments, setMemberPayments] = useState([]);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
-  const [alertStatus, setAlertStatus] = useState(loadAlertStatus);
+  const [openedAlerts, setOpenedAlerts] = useState([]);
   const [sortBy, setSortBy] = useState('newest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -133,34 +123,6 @@ const Members = () => {
     };
     fetchMembers();
   }, []);
-
-  /* Persist reminder status so it survives refresh */
-  useEffect(() => {
-    try {
-      localStorage.setItem(ALERT_STORAGE_KEY, JSON.stringify(alertStatus));
-    } catch {
-      /* storage unavailable, ignore */
-    }
-  }, [alertStatus]);
-
-  /* Returns 'opened' | 'sent' | null. Resets if the due amount changed since the alert. */
-  const getAlertState = (member) => {
-    const entry = alertStatus[member.id];
-    if (!entry) return null;
-    if (entry.remaining !== String(member.remaining_amount)) return null;
-    return entry.state;
-  };
-
-  const setAlertState = (member, state) => {
-    setAlertStatus((previous) => ({
-      ...previous,
-      [member.id]: {
-        state,
-        remaining: String(member.remaining_amount),
-        at: new Date().toISOString(),
-      },
-    }));
-  };
 
   const filteredMembers = useMemo(() => {
     const today = localDate();
@@ -207,24 +169,16 @@ const Members = () => {
   const handleSendExpiryAlert = async (member) => {
     setSendingWhatsapp(member.id);
     setError('');
-    const popup = window.open('', '_blank');
     try {
+      const popup = window.open('', '_blank');
       await prepareWhatsAppMessage(member.id, 'pending_payment', {}, popup);
-      setAlertState(member, 'opened');
-      setSuccessMessage(
-        `WhatsApp opened for ${member.full_name}. Send it there, then come back and click "Mark as Sent".`
-      );
+      setOpenedAlerts((previous) => [...previous, member.id]);
+      setSuccessMessage('WhatsApp opened with a prepared reminder. Review it and press Send there.');
     } catch (err) {
-      if (popup && !popup.closed) popup.close();
       setError(err.response?.data?.message || err.message || 'Unable to prepare WhatsApp reminder.');
     } finally {
       setSendingWhatsapp(null);
     }
-  };
-
-  const handleMarkSent = (member) => {
-    setAlertState(member, 'sent');
-    setSuccessMessage(`Reminder marked as sent for ${member.full_name}.`);
   };
 
   const buildAssetUrl = (assetPath) =>
@@ -252,79 +206,12 @@ const Members = () => {
     }
   };
 
-  /* WhatsApp reminder controls: Alert -> (amber) Not sent yet + Mark as Sent -> (green) Sent */
-  const renderAlertControls = (member, status, fullWidth = false) => {
-    const showAlert = status.expired && Number(member.remaining_amount) > 0;
-    if (!showAlert) return null;
-
-    const state = getAlertState(member);
-    const sending = sendingWhatsapp === member.id;
-    const btn = `inline-flex items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-xs font-medium transition ${
-      fullWidth ? 'w-full' : ''
-    }`;
-    const wrapper = fullWidth ? 'col-span-2 grid gap-2' : 'flex flex-wrap items-center gap-2';
-
-    if (!state) {
-      return (
-        <div className={wrapper}>
-          <button
-            onClick={() => handleSendExpiryAlert(member)}
-            disabled={sending}
-            className={`${btn} bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50`}
-          >
-            <FaWhatsapp /> {sending ? 'Opening...' : 'Alert'}
-          </button>
-        </div>
-      );
-    }
-
-    if (state === 'opened') {
-      return (
-        <div className={wrapper}>
-          <span className="inline-flex items-center justify-center gap-2 rounded-2xl border border-amber-400/60 bg-amber-500/15 px-3 py-2.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
-            <FaExclamationTriangle /> Not sent yet
-          </span>
-          <div className={fullWidth ? 'grid grid-cols-2 gap-2' : 'flex gap-2'}>
-            <button
-              onClick={() => handleMarkSent(member)}
-              className={`${btn} bg-emerald-600 text-white hover:bg-emerald-500`}
-            >
-              <FaCheckCircle /> Mark as Sent
-            </button>
-            <button
-              onClick={() => handleSendExpiryAlert(member)}
-              disabled={sending}
-              className={`${btn} bg-slate-200 text-slate-700 hover:bg-slate-300 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700`}
-            >
-              <FaRedo /> {sending ? 'Opening...' : 'Resend'}
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    /* state === 'sent' */
-    return (
-      <div className={wrapper}>
-        <span className="inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-          <FaCheckCircle /> Message sent
-        </span>
-        <button
-          onClick={() => handleSendExpiryAlert(member)}
-          disabled={sending}
-          className={`${btn} bg-slate-200 text-slate-700 hover:bg-slate-300 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700`}
-        >
-          <FaRedo /> {sending ? 'Opening...' : 'Resend'}
-        </button>
-      </div>
-    );
-  };
-
   /* Shared action buttons (used in both table and mobile cards) */
   const renderActions = (member, status, fullWidth = false) => {
     const btn = `inline-flex items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-xs font-medium transition ${
       fullWidth ? 'w-full' : ''
     }`;
+    const showAlert = status.expired && Number(member.remaining_amount) > 0;
 
     return (
       <>
@@ -340,10 +227,21 @@ const Members = () => {
         >
           <FaEdit /> Edit
         </Link>
-        {renderAlertControls(member, status, fullWidth)}
+        {showAlert && !openedAlerts.includes(member.id) && (
+          <button
+            onClick={() => handleSendExpiryAlert(member)}
+            disabled={sendingWhatsapp === member.id}
+            className={`${btn} bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50`}
+          >
+            <FaWhatsapp /> {sendingWhatsapp === member.id ? 'Sending...' : 'Alert'}
+          </button>
+        )}
+        {showAlert && openedAlerts.includes(member.id) && (
+          <span className="self-center text-xs text-emerald-600">Opened · send in WhatsApp</span>
+        )}
         <button
           onClick={() => handleDelete(member.id)}
-          className={`${btn} bg-red-600 text-white hover:bg-red-500 ${fullWidth ? 'col-span-2' : ''}`}
+          className={`${btn} bg-red-600 text-white hover:bg-red-500`}
         >
           <FaTrashAlt /> Delete
         </button>
@@ -552,7 +450,7 @@ const Members = () => {
                       </span>
                     </td>
                     <td className="px-6 py-5">
-                      <div className="flex flex-wrap items-center gap-2">{renderActions(member, status)}</div>
+                      <div className="flex flex-wrap gap-2">{renderActions(member, status)}</div>
                     </td>
                   </tr>
                 );
