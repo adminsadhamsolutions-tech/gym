@@ -420,14 +420,14 @@ const Renewals = () => {
     }
   };
 
-  const openPendingReminder = async (row) => {
-    const key = `${row.member_id}:pending_payment`;
+  const openRenewalReminder = async (row) => {
+    const key = `${row.member_id}:renewal_reminder`;
     setWhatsappPreparing(key);
     const popup = window.open('', '_blank');
     try {
-      await prepareWhatsAppMessage(row.member_id, 'pending_payment', {}, popup);
+      await prepareWhatsAppMessage(row.member_id, 'renewal', {}, popup);
       setPreparedMessages((previous) => ({ ...previous, [key]: true }));
-      setSuccess(`Reminder prepared for ${row.full_name}. Status: Pending until you press Send.`);
+      setSuccess(`Renewal reminder prepared for ${row.full_name}. Review it in WhatsApp and press Send.`);
     } catch (messageError) {
       if (popup && !popup.closed) popup.close();
       setError(messageError.response?.data?.message || messageError.message);
@@ -508,15 +508,15 @@ const Renewals = () => {
         </button>
         <button
           type="button"
-          onClick={() => openPendingReminder(row)}
-          disabled={whatsappPreparing === `${row.member_id}:pending_payment`}
+          onClick={() => openRenewalReminder(row)}
+          disabled={whatsappPreparing === `${row.member_id}:renewal_reminder`}
           className={`${btn} bg-emerald-600 hover:bg-emerald-500`}
-          aria-label={`Send pending payment reminder to ${row.full_name}`}
+          aria-label={`Send renewal reminder to ${row.full_name}`}
         >
-          <FaWhatsapp /> {whatsappPreparing === `${row.member_id}:pending_payment` ? 'Preparing…' : 'Send Reminder'}
+          <FaWhatsapp /> {whatsappPreparing === `${row.member_id}:renewal_reminder` ? 'Preparing…' : 'Send Renewal Reminder'}
         </button>
-        {preparedMessages[`${row.member_id}:pending_payment`] && (
-          <span className="self-center text-xs text-amber-700 dark:text-amber-300">Reminder · Prepared · Pending</span>
+        {preparedMessages[`${row.member_id}:renewal_reminder`] && (
+          <span className="self-center text-xs text-amber-700 dark:text-amber-300">Renewal reminder · Prepared · Pending</span>
         )}
       </>
     );
