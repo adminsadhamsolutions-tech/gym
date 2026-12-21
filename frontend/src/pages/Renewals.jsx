@@ -401,9 +401,9 @@ const Renewals = () => {
       setSuccess('This renewal was already saved for this request. WhatsApp was not opened again.');
     } else {
       try {
-        await prepareWhatsAppMessage(member.member_id, 'renewal_confirmation', { renewal_id: response.data.data.id }, popup);
+        await prepareWhatsAppMessage(member.member_id, 'payment_received', { renewal_id: response.data.data.id }, popup);
         setWhatsappRetry(null);
-        setSuccess('Renewal message prepared in WhatsApp. Status: Pending until you press Send.');
+        setSuccess('Payment received confirmation prepared in WhatsApp. Review it and press Send.');
       } catch (messageError) {
         if (popup && !popup.closed) popup.close();
         setWhatsappRetry({ memberId: member.member_id, renewalId: response.data.data.id, name: member.full_name });
@@ -441,8 +441,8 @@ const Renewals = () => {
     setWhatsappPreparing(key);
     const popup = window.open('', '_blank');
     try {
-      await prepareWhatsAppMessage(row.member_id, 'renewal_confirmation', { renewal_id: row.id }, popup);
-      setSuccess(`Renewal message prepared for ${row.full_name}. Status: Pending until you press Send.`);
+      await prepareWhatsAppMessage(row.member_id, 'payment_received', { renewal_id: row.id }, popup);
+      setSuccess(`Payment received confirmation prepared for ${row.full_name}. Review it in WhatsApp and press Send.`);
     } catch (messageError) {
       if (popup && !popup.closed) popup.close();
       setError(messageError.response?.data?.message || messageError.message);
@@ -477,8 +477,8 @@ const Renewals = () => {
     setError('');
     const popup = window.open('', '_blank');
     try {
-      await prepareWhatsAppMessage(whatsappRetry.memberId, 'renewal_confirmation', { renewal_id: whatsappRetry.renewalId }, popup);
-      setSuccess(`Renewal message prepared for ${whatsappRetry.name}. Status: Pending until you press Send.`);
+      await prepareWhatsAppMessage(whatsappRetry.memberId, 'payment_received', { renewal_id: whatsappRetry.renewalId }, popup);
+      setSuccess(`Payment received confirmation prepared for ${whatsappRetry.name}. Review it in WhatsApp and press Send.`);
       setWhatsappRetry(null);
     } catch (messageError) {
       if (popup && !popup.closed) popup.close();
