@@ -496,28 +496,25 @@ const Renewals = () => {
   /* Action buttons for a due row (used in table and mobile cards) */
   const renderDueActions = (row, fullWidth = false) => {
     const btn = `inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-medium text-white transition disabled:opacity-50 ${fullWidth ? 'w-full' : ''}`;
-    const hasDue = Number(row.remaining_amount) > 0;
     return (
       <>
         <button
           type="button"
           onClick={() => openRenewal(row)}
           disabled={loadingMemberId === row.member_id}
-          className={`${btn} bg-sky-600 hover:bg-sky-500 ${fullWidth && !hasDue ? 'col-span-2' : ''}`}
+          className={`${btn} bg-sky-600 hover:bg-sky-500`}
         >
           <FaSync /> {loadingMemberId === row.member_id ? 'Loading…' : 'Renew'}
         </button>
-        {hasDue && (
-          <button
-            type="button"
-            onClick={() => openPendingReminder(row)}
-            disabled={whatsappPreparing === `${row.member_id}:pending_payment`}
-            className={`${btn} bg-emerald-600 hover:bg-emerald-500`}
-            aria-label={`Send pending payment reminder to ${row.full_name}`}
-          >
-            <FaWhatsapp /> {whatsappPreparing === `${row.member_id}:pending_payment` ? 'Preparing…' : fullWidth && 'Remind'}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => openPendingReminder(row)}
+          disabled={whatsappPreparing === `${row.member_id}:pending_payment`}
+          className={`${btn} bg-emerald-600 hover:bg-emerald-500`}
+          aria-label={`Send pending payment reminder to ${row.full_name}`}
+        >
+          <FaWhatsapp /> {whatsappPreparing === `${row.member_id}:pending_payment` ? 'Preparing…' : 'Send Reminder'}
+        </button>
         {preparedMessages[`${row.member_id}:pending_payment`] && (
           <span className="self-center text-xs text-amber-700 dark:text-amber-300">Reminder · Prepared · Pending</span>
         )}

@@ -62,7 +62,11 @@ export async function prepareWhatsAppMessage(memberId, messageType, options = {}
     return response.data;
   } catch (error) {
     const apiMessage = error.response?.data?.message || '';
-    if (messageType === 'pending_payment' && apiMessage.includes('Message template is not configured')) {
+    const shouldUsePendingPaymentFallback = messageType === 'pending_payment' && (
+      apiMessage.includes('Message template is not configured') ||
+      apiMessage.includes('This member has no outstanding payment')
+    );
+    if (shouldUsePendingPaymentFallback) {
       try {
         const response = await axios.get(`/members/${memberId}`);
         const member = response.data?.data;
