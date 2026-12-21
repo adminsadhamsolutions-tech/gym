@@ -103,6 +103,7 @@ const Renewals = () => {
   const [packages, setPackages] = useState([]);
   const [photoMap, setPhotoMap] = useState({});
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [period, setPeriod] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [from, setFrom] = useState('');
@@ -148,11 +149,17 @@ const Renewals = () => {
     return { from: '', to: '' };
   }, [period, from, to]);
 
-  const loadData = async () => {
+  const loadData = async (signal) => {
+    const filterParams = {
+      from: range.from || undefined,
+      to: range.to || undefined,
+      status: statusFilter,
+      search: debouncedSearch || undefined,
+    };
     const [membersResponse, historyResponse, packagesResponse] = await Promise.all([
-      axios.get('/renewals', { params: { view: 'due', from: range.from || undefined, to: range.to || undefined, status: statusFilter } }),
-      axios.get('/renewals'),
-      axios.get('/packages'),
+      axios.get('/renewals', { params: { ...filterParams, view: 'due' }, signal }),
+      axios.get('/renewals', { params: filterParams, signal }),
+      axios.get('/packages', { signal }),
     ]);
     setMembers(membersResponse.data.data || []);
     setHistory(historyResponse.data.data || []);
@@ -160,7 +167,7 @@ const Renewals = () => {
 
     /* Photo fallback: if /renewals does not return `photo`, take it from /members */
     try {
-      const memberList = await axios.get('/members');
+      const memberList = await axios.get('/members', { signal });
       const map = {};
       (memberList.data?.data || []).forEach((item) => {
         if (item.photo) map[item.id] = item.photo;
@@ -172,13 +179,26 @@ const Renewals = () => {
   };
 
   useEffect(() => {
+    const timeout = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(timeout);
+  }, [search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
-    loadData()
-      .catch((loadError) => setError(loadError.response?.data?.message || 'Unable to load renewal information.'))
-      .finally(() => setLoading(false));
+    loadData(controller.signal)
+      .catch((loadError) => {
+        if (!controller.signal.aborted) {
+          setError(loadError.response?.data?.message || 'Unable to load renewal information.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   // loadData uses the current range and should refresh when the filter changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range.from, range.to, statusFilter]);
+  }, [range.from, range.to, statusFilter, debouncedSearch]);
 
   const photoFor = (row) => {
     const photo = row?.photo || photoMap[row?.member_id] || photoMap[row?.id];
@@ -191,15 +211,18 @@ const Renewals = () => {
     setImagePreviewOpen(true);
   };
 
+  const normalizedSearch = search.trim().toLowerCase();
   const filteredMembers = useMemo(() => members.filter((item) => [item.full_name, item.mobile_number, item.package_name]
-    .some((value) => String(value || '').toLowerCase().includes(search.toLowerCase())))
+    .some((value) => String(value || '').toLowerCase().includes(normalizedSearch)))
     .sort((left, right) => sortBy === 'amount'
       ? Number(right.amount) - Number(left.amount)
-      : String(left.end_date).localeCompare(String(right.end_date))), [members, search, sortBy]);
+      : String(left.end_date).localeCompare(String(right.end_date))), [members, normalizedSearch, sortBy]);
 
   useEffect(() => { setPage(1); setHistoryPage(1); }, [range.from, range.to, statusFilter, search, sortBy]);
   const visibleMembers = filteredMembers.slice((page - 1) * pageSize, page * pageSize);
-  const visibleHistory = history.slice((historyPage - 1) * pageSize, historyPage * pageSize);
+  const filteredHistory = useMemo(() => history.filter((item) => [item.full_name, item.mobile_number, item.package_name]
+    .some((value) => String(value || '').toLowerCase().includes(normalizedSearch))), [history, normalizedSearch]);
+  const visibleHistory = filteredHistory.slice((historyPage - 1) * pageSize, historyPage * pageSize);
 
   const openRenewal = async (selected) => {
     setLoadingMemberId(selected.member_id);
@@ -378,7 +401,7 @@ const Renewals = () => {
       setSuccess('This renewal was already saved for this request. WhatsApp was not opened again.');
     } else {
       try {
-        await prepareWhatsAppMessage(member.member_id, 'payment_received', { renewal_id: response.data.data.id }, popup);
+        await prepareWhatsAppMessage(member.member_id, 'renewal_confirmation', { renewal_id: response.data.data.id }, popup);
         setWhatsappRetry(null);
         setSuccess('Renewal message prepared in WhatsApp. Status: Pending until you press Send.');
       } catch (messageError) {
@@ -418,7 +441,7 @@ const Renewals = () => {
     setWhatsappPreparing(key);
     const popup = window.open('', '_blank');
     try {
-      await prepareWhatsAppMessage(row.member_id, 'payment_received', { renewal_id: row.id }, popup);
+      await prepareWhatsAppMessage(row.member_id, 'renewal_confirmation', { renewal_id: row.id }, popup);
       setSuccess(`Renewal message prepared for ${row.full_name}. Status: Pending until you press Send.`);
     } catch (messageError) {
       if (popup && !popup.closed) popup.close();
@@ -454,7 +477,7 @@ const Renewals = () => {
     setError('');
     const popup = window.open('', '_blank');
     try {
-      await prepareWhatsAppMessage(whatsappRetry.memberId, 'payment_received', { renewal_id: whatsappRetry.renewalId }, popup);
+      await prepareWhatsAppMessage(whatsappRetry.memberId, 'renewal_confirmation', { renewal_id: whatsappRetry.renewalId }, popup);
       setSuccess(`Renewal message prepared for ${whatsappRetry.name}. Status: Pending until you press Send.`);
       setWhatsappRetry(null);
     } catch (messageError) {
@@ -540,6 +563,22 @@ const Renewals = () => {
         <select value={sortBy} onChange={(event) => setSortBy(event.target.value)} className={filterClass} aria-label="Sort renewals">
           <option value="date">Renewal date</option><option value="amount">Highest amount</option>
         </select>
+        <button
+          type="button"
+          onClick={() => {
+            setSearch('');
+            setPeriod('all');
+            setStatusFilter('all');
+            setFrom('');
+            setTo('');
+            setSortBy('date');
+            setPage(1);
+            setHistoryPage(1);
+          }}
+          className="rounded-2xl border border-slate-200 px-4 py-3 text-sm font-medium dark:border-slate-700"
+        >
+          Reset filters
+        </button>
         {period === 'custom' && (
           <>
             <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className={filterClass} aria-label="Renewal date from" />
@@ -653,7 +692,7 @@ const Renewals = () => {
       <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">
         {/* Mobile cards */}
         <div className="divide-y divide-slate-200 dark:divide-slate-800 md:hidden">
-          {!history.length && <div className="px-4 py-8 text-center text-slate-500">No renewal history yet.</div>}
+          {!filteredHistory.length && <div className="px-4 py-8 text-center text-slate-500">No renewal history matches these filters.</div>}
           {visibleHistory.map((item) => (
             <div key={item.id} className="grid gap-4 p-4">
               <div className="flex items-start gap-3">
@@ -679,14 +718,16 @@ const Renewals = () => {
               </div>
               {Number(item.is_latest) === 1 && (
                 <div className="grid gap-2">
-                  <button
-                    type="button"
-                    onClick={() => openRenewalMessage(item)}
-                    disabled={whatsappPreparing === `${item.member_id}:renewal`}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-2.5 text-sm font-medium text-white disabled:opacity-50"
-                  >
-                    <FaWhatsapp /> {whatsappPreparing === `${item.member_id}:renewal` ? 'Preparing…' : 'Reopen draft'}
-                  </button>
+                  {item.whatsapp_status !== 'sent' && (
+                    <button
+                      type="button"
+                      onClick={() => openRenewalMessage(item)}
+                      disabled={whatsappPreparing === `${item.member_id}:renewal`}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+                    >
+                      <FaWhatsapp /> {whatsappPreparing === `${item.member_id}:renewal` ? 'Preparing…' : 'Reopen draft'}
+                    </button>
+                  )}
                   <span className={`rounded-full px-2 py-1 text-center text-xs font-medium ${
                     item.whatsapp_status === 'sent'
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
@@ -748,14 +789,16 @@ const Renewals = () => {
                   <td className="px-4 py-4">
                     {Number(item.is_latest) === 1 && (
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openRenewalMessage(item)}
-                          disabled={whatsappPreparing === `${item.member_id}:renewal`}
-                          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-white disabled:opacity-50"
-                        >
-                          <FaWhatsapp /> {whatsappPreparing === `${item.member_id}:renewal` ? 'Preparing…' : 'Reopen draft'}
-                        </button>
+                        {item.whatsapp_status !== 'sent' && (
+                          <button
+                            type="button"
+                            onClick={() => openRenewalMessage(item)}
+                            disabled={whatsappPreparing === `${item.member_id}:renewal`}
+                            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-white disabled:opacity-50"
+                          >
+                            <FaWhatsapp /> {whatsappPreparing === `${item.member_id}:renewal` ? 'Preparing…' : 'Reopen draft'}
+                          </button>
+                        )}
                         <span className={`rounded-full px-2 py-1 text-xs font-medium ${
                           item.whatsapp_status === 'sent'
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
@@ -779,15 +822,15 @@ const Renewals = () => {
                   </td>
                 </tr>
               ))}
-              {!history.length && (
-                <tr><td colSpan="9" className="px-4 py-8 text-center text-slate-500">No renewal history yet.</td></tr>
+              {!filteredHistory.length && (
+                <tr><td colSpan="9" className="px-4 py-8 text-center text-slate-500">No renewal history matches these filters.</td></tr>
               )}
             </tbody>
           </table>
         </div>
 
         <div className="overflow-x-auto border-t border-slate-200 dark:border-slate-800">
-          <Pagination page={historyPage} pageSize={pageSize} total={history.length} onPageChange={setHistoryPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); setHistoryPage(1); }} />
+          <Pagination page={historyPage} pageSize={pageSize} total={filteredHistory.length} onPageChange={setHistoryPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); setHistoryPage(1); }} />
         </div>
       </div>
 

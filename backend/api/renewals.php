@@ -16,6 +16,17 @@ function renewalDate($value, $field) {
 }
 
 if ($method === 'GET') {
+    $dateFrom = !empty($_GET['from']) ? renewalDate($_GET['from'], 'Start date') : null;
+    $dateTo = !empty($_GET['to']) ? renewalDate($_GET['to'], 'End date') : null;
+    if ($dateFrom !== null && $dateTo !== null && $dateFrom > $dateTo) {
+        responseJson(['success' => false, 'message' => 'Start date cannot be after end date.'], 422);
+    }
+    $status = $_GET['status'] ?? '';
+    if (!in_array($status, ['', 'all', 'overdue', 'due_today', 'upcoming'], true)) {
+        responseJson(['success' => false, 'message' => 'Select a supported renewal status.'], 422);
+    }
+    $search = trim((string)($_GET['search'] ?? ''));
+
     if (($_GET['view'] ?? '') === 'due') {
         $memberColumns = array_fill_keys($pdo->query('SHOW COLUMNS FROM members')->fetchAll(PDO::FETCH_COLUMN, 0), true);
         $packageName = isset($memberColumns['package_name_snapshot'])
@@ -39,30 +50,27 @@ if ($method === 'GET') {
                 FROM members m LEFT JOIN packages p ON p.id = m.package_id
                 WHERE m.deleted_at IS NULL';
         $params = [];
-        $dateFrom = null;
-        $dateTo = null;
-        if (!empty($_GET['from'])) {
-            $dateFrom = renewalDate($_GET['from'], 'Start date');
+        if ($dateFrom !== null) {
             $sql .= ' AND m.end_date >= :date_from';
             $params['date_from'] = $dateFrom;
         }
-        if (!empty($_GET['to'])) {
-            $dateTo = renewalDate($_GET['to'], 'End date');
-            if ($dateFrom !== null && $dateFrom > $dateTo) {
-                responseJson(['success' => false, 'message' => 'Start date cannot be after end date.'], 422);
-            }
+        if ($dateTo !== null) {
             $sql .= ' AND m.end_date <= :date_to';
             $params['date_to'] = $dateTo;
         }
-        $status = $_GET['status'] ?? '';
+        if ($search !== '') {
+            $sql .= ' AND (m.full_name LIKE :search_name OR m.mobile_number LIKE :search_mobile OR ' . $packageName . ' LIKE :search_package)';
+            $searchTerm = '%' . $search . '%';
+            $params['search_name'] = $searchTerm;
+            $params['search_mobile'] = $searchTerm;
+            $params['search_package'] = $searchTerm;
+        }
         if ($status === 'overdue') {
             $sql .= ' AND m.end_date < CURRENT_DATE()';
         } elseif ($status === 'due_today') {
             $sql .= ' AND m.end_date = CURRENT_DATE()';
         } elseif ($status === 'upcoming') {
             $sql .= ' AND m.end_date > CURRENT_DATE()';
-        } elseif ($status !== '' && $status !== 'all') {
-            responseJson(['success' => false, 'message' => 'Select a supported renewal status.'], 422);
         }
         $sql .= ' ORDER BY m.end_date ASC, m.full_name ASC';
         $stmt = $pdo->prepare($sql);
@@ -78,6 +86,9 @@ if ($method === 'GET') {
                    r.duration_days, r.membership_amount, r.amount, r.renewal_date, r.notes,
                    m.full_name, m.mobile_number, r.whatsapp_status, r.whatsapp_sent_at,
                    ' . $renewalPackageName . ' AS package_name,
+                   CASE WHEN r.new_end_date < CURRENT_DATE() THEN "overdue"
+                        WHEN r.new_end_date = CURRENT_DATE() THEN "due_today"
+                        ELSE "upcoming" END AS renewal_status,
                    CASE WHEN r.id = (SELECT MAX(r2.id) FROM renewals r2 WHERE r2.member_id = r.member_id)
                         THEN 1 ELSE 0 END AS is_latest,
                    CASE WHEN r.membership_amount IS NULL THEN "not recorded"
@@ -87,8 +98,34 @@ if ($method === 'GET') {
             FROM renewals r
             LEFT JOIN members m ON m.id = r.member_id
             LEFT JOIN packages p ON p.id = r.package_id
-            ORDER BY r.renewal_date DESC, r.id DESC';
-    responseJson(['success' => true, 'data' => $pdo->query($sql)->fetchAll()]);
+            WHERE 1 = 1';
+    $params = [];
+    if ($dateFrom !== null) {
+        $sql .= ' AND r.new_end_date >= :date_from';
+        $params['date_from'] = $dateFrom;
+    }
+    if ($dateTo !== null) {
+        $sql .= ' AND r.new_end_date <= :date_to';
+        $params['date_to'] = $dateTo;
+    }
+    if ($search !== '') {
+        $sql .= ' AND (m.full_name LIKE :search_name OR m.mobile_number LIKE :search_mobile OR ' . $renewalPackageName . ' LIKE :search_package)';
+        $searchTerm = '%' . $search . '%';
+        $params['search_name'] = $searchTerm;
+        $params['search_mobile'] = $searchTerm;
+        $params['search_package'] = $searchTerm;
+    }
+    if ($status === 'overdue') {
+        $sql .= ' AND r.new_end_date < CURRENT_DATE()';
+    } elseif ($status === 'due_today') {
+        $sql .= ' AND r.new_end_date = CURRENT_DATE()';
+    } elseif ($status === 'upcoming') {
+        $sql .= ' AND r.new_end_date > CURRENT_DATE()';
+    }
+    $sql .= ' ORDER BY r.renewal_date DESC, r.id DESC';
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    responseJson(['success' => true, 'data' => $stmt->fetchAll()]);
 }
 
 if ($method === 'PUT') {

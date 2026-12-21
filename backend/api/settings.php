@@ -5,7 +5,7 @@ require_once __DIR__ . '/../helpers/authMiddleware.php';
 
 requireAuth();
 $method = $_SERVER['REQUEST_METHOD'];
-$templateKeys = ['welcome', 'renewal', 'pending_payment', 'payment_received'];
+$templateKeys = ['welcome', 'renewal', 'renewal_confirmation', 'pending_payment', 'payment_received'];
 
 if (($segments[1] ?? null) !== 'templates') {
     responseJson(['success' => false, 'message' => 'Settings endpoint not found.'], 404);
@@ -24,6 +24,7 @@ if ($method === 'PUT' || $method === 'POST') {
     $allowedNames = [
         'welcome' => 'New Member Welcome Message',
         'renewal' => 'Membership Renewal Message',
+        'renewal_confirmation' => 'Renewal Confirmation',
         'pending_payment' => 'Payment Pending Reminder',
         'payment_received' => 'Payment Received Confirmation',
     ];

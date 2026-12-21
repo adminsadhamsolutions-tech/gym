@@ -175,6 +175,7 @@ $pdo->exec('INSERT IGNORE INTO payments
 $templates = [
     ['welcome', 'New Member Welcome Message', 'Hi {name}! Welcome to {package}. Your membership starts on {start_date} and ends on {end_date}. Amount: ₹{amount}.'],
     ['renewal', 'Membership Renewal Message', 'Hi {name}! Your {package} membership has been renewed from {start_date} until {end_date}. Amount: ₹{amount}.'],
+    ['renewal_confirmation', 'Renewal Confirmation', "Hello {name},\n\nThank you for renewing your subscription!\n\nYour subscription has been successfully renewed.\n\nRenewal Amount: ₹{amount}\nRenewal Date: {renewal_date}\nSubscription Start Date: {start_date}\nSubscription End Date: {end_date}\n\nThank you for choosing us!\n\nWe look forward to serving you again."],
     ['pending_payment', 'Payment Pending Reminder', 'Hi {name}, ₹{amount} is pending for your {package} membership. Please pay by {due_date}.'],
     ['payment_received', 'Payment Received Confirmation', 'Hi {name}, we received ₹{amount} for your {package} membership. Valid until {end_date}.'],
 ];

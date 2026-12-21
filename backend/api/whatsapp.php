@@ -43,7 +43,7 @@ $legacyActions = [
     'send_payment_receipt' => 'payment_received',
 ];
 if (!$type && isset($data['action'])) $type = $legacyActions[$data['action']] ?? null;
-if (!in_array($type, ['welcome', 'renewal', 'pending_payment', 'payment_received'], true)) {
+if (!in_array($type, ['welcome', 'renewal', 'renewal_confirmation', 'pending_payment', 'payment_received'], true)) {
     responseJson(['success' => false, 'message' => 'Select a supported message type.'], 422);
 }
 
@@ -61,9 +61,33 @@ $member = $stmt->fetch();
 if (!$member) responseJson(['success' => false, 'message' => 'Member not found.'], 404);
 
 $amount = (float)$member['current_membership_amount'];
+$renewalDate = null;
 if ($type === 'pending_payment') {
     $amount = (float)$member['current_due'];
     if ($amount <= 0) responseJson(['success' => false, 'message' => 'This member has no outstanding payment.'], 422);
+}
+if ($type === 'renewal_confirmation') {
+    $renewalId = $data['renewal_id'] ?? null;
+    if (!ctype_digit((string)$renewalId) || (int)$renewalId < 1) {
+        responseJson(['success' => false, 'message' => 'A valid renewal record is required for a renewal confirmation.'], 422);
+    }
+    $stmt = $pdo->prepare('SELECT r.amount, r.start_date, r.new_end_date, r.renewal_date,
+                                  COALESCE((SELECT MIN(p.transaction_date) FROM payments p
+                                            WHERE p.renewal_id = r.id AND p.transaction_date IS NOT NULL),
+                                           DATE(r.renewal_date)) AS transaction_date,
+                                  COALESCE(r.package_name_snapshot, p.name) AS package_name
+                           FROM renewals r
+                           LEFT JOIN packages p ON p.id = r.package_id
+                           WHERE r.id = :renewal_id AND r.member_id = :member_id');
+    $stmt->execute(['renewal_id' => $renewalId, 'member_id' => $memberId]);
+    $renewal = $stmt->fetch();
+    if (!$renewal) responseJson(['success' => false, 'message' => 'Renewal record not found.'], 404);
+    $amount = (float)$renewal['amount'];
+    $renewalDate = $renewal['transaction_date'];
+    $member['current_start_date'] = $renewal['start_date'] ?: $member['current_start_date'];
+    $member['end_date'] = $renewal['new_end_date'];
+    $member['payment_due_date'] = $renewal['new_end_date'];
+    $member['package_name'] = $renewal['package_name'] ?: $member['package_name'];
 }
 if ($type === 'payment_received') {
     $paymentId = $data['payment_id'] ?? null;
@@ -87,7 +111,10 @@ if ($type === 'payment_received') {
         }
         if ($amount <= 0) responseJson(['success' => false, 'message' => 'A receipt can only be prepared for a positive payment.'], 422);
     } elseif ($renewalId && ctype_digit((string)$renewalId)) {
-        $stmt = $pdo->prepare('SELECT r.amount, r.start_date, r.new_end_date,
+        $stmt = $pdo->prepare('SELECT r.amount, r.start_date, r.new_end_date, r.renewal_date,
+                                      COALESCE((SELECT MIN(p.transaction_date) FROM payments p
+                                                WHERE p.renewal_id = r.id AND p.transaction_date IS NOT NULL),
+                                               DATE(r.renewal_date)) AS transaction_date,
                                       COALESCE(r.package_name_snapshot, p.name) AS package_name
                                FROM renewals r
                                LEFT JOIN packages p ON p.id = r.package_id
@@ -96,6 +123,7 @@ if ($type === 'payment_received') {
         $renewal = $stmt->fetch();
         if (!$renewal) responseJson(['success' => false, 'message' => 'Renewal record not found.'], 404);
         $amount = (float)$renewal['amount'];
+        $renewalDate = $renewal['transaction_date'];
         $member['current_start_date'] = $renewal['start_date'] ?: $member['current_start_date'];
         $member['end_date'] = $renewal['new_end_date'];
         $member['payment_due_date'] = $renewal['new_end_date'];
@@ -118,6 +146,7 @@ $values = [
     'joining_date' => formatWhatsAppDate($member['joining_date']),
     'start_date' => formatWhatsAppDate($member['current_start_date']),
     'end_date' => formatWhatsAppDate($member['end_date']),
+    'renewal_date' => formatWhatsAppDate($renewalDate ?: date('Y-m-d')),
     'due_date' => formatWhatsAppDate($member['payment_due_date'] ?: $member['end_date']),
 ];
 $message = renderMessageTemplate($template, $values);
