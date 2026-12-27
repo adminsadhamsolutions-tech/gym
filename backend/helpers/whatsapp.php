@@ -1,11 +1,10 @@
 <?php
 
 function renderMessageTemplate($template, array $values) {
-    $replacements = [];
-    foreach ($values as $key => $value) {
-        $replacements['{' . $key . '}'] = (string)$value;
-    }
-    return strtr($template, $replacements);
+    return preg_replace_callback('/\{([a-z_]+)\}/i', function ($matches) use ($values) {
+        $key = strtolower($matches[1]);
+        return array_key_exists($key, $values) ? (string)$values[$key] : $matches[0];
+    }, $template);
 }
 
 function formatWhatsAppDate($value) {

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { FaDollarSign, FaUsers, FaCheckCircle, FaExclamationTriangle, FaWhatsapp, FaBell, FaClock, FaExclamationCircle } from 'react-icons/fa';
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, Tooltip, Legend } from 'chart.js';
 import { Bar } from 'react-chartjs-2';
-import axios from '../api/axiosConfig';
+import axios, { BACKEND_ASSET_URL } from '../api/axiosConfig';
 import Card from '../components/ui/Card';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
@@ -14,6 +14,38 @@ import { prepareWhatsAppMessage } from '../utils/whatsapp';
 const localDate = () => {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
+
+const buildAssetUrl = (assetPath) =>
+  `${BACKEND_ASSET_URL.replace(/\/+$/, '')}/${String(assetPath).replace(/^\/+/, '')}`;
+
+const RenewalAvatar = ({ member }) => {
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [member.photo]);
+
+  const initial = (member.full_name || '?').charAt(0).toUpperCase();
+  const avatarClass = 'h-12 w-12 shrink-0 rounded-2xl';
+
+  if (!member.photo || imageFailed) {
+    return (
+      <div className={`${avatarClass} flex items-center justify-center bg-slate-200 text-base font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300`}>
+        {initial}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={buildAssetUrl(member.photo)}
+      alt={`${member.full_name} profile`}
+      loading="lazy"
+      onError={() => setImageFailed(true)}
+      className={`${avatarClass} aspect-square bg-slate-200 object-cover object-top dark:bg-slate-800`}
+    />
+  );
 };
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip, Legend);
@@ -342,23 +374,26 @@ const Dashboard = () => {
             const isSent = openedAlerts.includes(member.id);
             return (
               <div key={member.id} className="grid gap-4 rounded-2xl border border-slate-200 p-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center dark:border-slate-700">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-semibold text-slate-900 dark:text-slate-100">{member.full_name}</p>
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                      isSent
-                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-                        : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
-                    }`}>
-                      {isSent ? 'Sent' : 'Not Sent'}
-                    </span>
+                <div className="flex min-w-0 items-center gap-3">
+                  <RenewalAvatar member={member} />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">{member.full_name}</p>
+                      <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                        isSent
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+                      }`}>
+                        {isSent ? 'Sent' : 'Not Sent'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                      {member.mobile_number || 'Phone unavailable'} · {member.package_name || 'Membership'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Expires {new Date(`${member.end_date}T00:00:00`).toLocaleDateString('en-IN')} · {daysLeft === 0 ? 'Today' : `${daysLeft} day${daysLeft === 1 ? '' : 's'} left`}
+                    </p>
                   </div>
-                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                    {member.mobile_number || 'Phone unavailable'} · {member.package_name || 'Membership'}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Expires {new Date(`${member.end_date}T00:00:00`).toLocaleDateString('en-IN')} · {daysLeft === 0 ? 'Today' : `${daysLeft} day${daysLeft === 1 ? '' : 's'} left`}
-                  </p>
                 </div>
                 <button
                   type="button"
