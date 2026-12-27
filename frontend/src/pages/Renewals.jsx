@@ -221,7 +221,11 @@ const Renewals = () => {
   useEffect(() => { setPage(1); setHistoryPage(1); }, [range.from, range.to, statusFilter, search, sortBy]);
   const visibleMembers = filteredMembers.slice((page - 1) * pageSize, page * pageSize);
   const filteredHistory = useMemo(() => history.filter((item) => [item.full_name, item.mobile_number, item.package_name]
-    .some((value) => String(value || '').toLowerCase().includes(normalizedSearch))), [history, normalizedSearch]);
+    .some((value) => String(value || '').toLowerCase().includes(normalizedSearch)))
+    .sort((left, right) =>
+      String(right.renewal_date || '').slice(0, 10).localeCompare(String(left.renewal_date || '').slice(0, 10)) ||
+      String(right.id).localeCompare(String(left.id), undefined, { numeric: true })
+    ), [history, normalizedSearch]);
   const visibleHistory = filteredHistory.slice((historyPage - 1) * pageSize, historyPage * pageSize);
 
   const openRenewal = async (selected) => {

@@ -11,9 +11,14 @@ import Alert from '../components/ui/Alert';
 import Modal from '../components/ui/Modal';
 import { prepareWhatsAppMessage } from '../utils/whatsapp';
 
-const localDate = () => {
-  const date = new Date();
+const localDate = (date = new Date()) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
+
+const addDays = (date, days) => {
+  const result = new Date(`${date}T00:00:00`);
+  result.setDate(result.getDate() + days);
+  return localDate(result);
 };
 
 const buildAssetUrl = (assetPath) =>
@@ -60,6 +65,14 @@ const Dashboard = () => {
   const [loadError, setLoadError] = useState('');
   const [openedAlerts, setOpenedAlerts] = useState([]);
   const [renewalPanelOpen, setRenewalPanelOpen] = useState(false);
+  const [today, setToday] = useState(localDate);
+
+  useEffect(() => {
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const timeout = setTimeout(() => setToday(localDate()), nextMidnight.getTime() - now.getTime());
+    return () => clearTimeout(timeout);
+  }, [today]);
 
   useEffect(() => {
     const loadData = async () => {
@@ -106,7 +119,6 @@ const Dashboard = () => {
 
   const stats = useMemo(() => {
     const now = new Date();
-    const today = localDate();
     const total = members.length;
     const active = members.filter((member) => (member.start_date || member.joining_date) <= today && member.end_date >= today).length;
     const expired = members.filter((member) => member.end_date < today).length;
@@ -123,13 +135,16 @@ const Dashboard = () => {
       })
       .reduce((sum, pay) => sum + Number(pay.amount), 0);
 
-    const expiryAlerts = members.filter((member) => {
-      const days = (Date.parse(`${member.end_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000;
-      return days >= 0 && days <= 7;
-    });
+    const lastRenewalDate = addDays(today, 10);
+    const expiryAlerts = members
+      .filter((member) => {
+        const endDate = String(member.end_date || '').slice(0, 10);
+        return /^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate >= today && endDate <= lastRenewalDate;
+      })
+      .sort((left, right) => String(left.end_date).slice(0, 10).localeCompare(String(right.end_date).slice(0, 10)));
 
     return { total, active, expired, todayRevenue, monthlyRevenue, expiryAlerts, pendingMembers, outstanding };
-  }, [members, payments]);
+  }, [members, payments, today]);
 
   const chartData = {
     labels: ['Active', 'Expired'],
@@ -276,8 +291,13 @@ const Dashboard = () => {
             <div className="flex items-center gap-3">
               <FaBell className="text-yellow-600 dark:text-yellow-400" />
               <div>
-                <h3 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Renewal Notifications</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Next 7 days expiry</p>
+                <h3 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                  Upcoming Renewals
+                  <span className="ml-2 inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-sky-100 px-2 text-sm font-semibold text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+                    {stats.expiryAlerts.length}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Today through the next 10 days</p>
               </div>
             </div>
             <button
@@ -296,9 +316,9 @@ const Dashboard = () => {
             </button>
           </div>
           <div className="space-y-3">
-            {stats.expiryAlerts.length > 0 ? stats.expiryAlerts.slice(0, 5).map((member) => {
-              const today = localDate();
-              const daysLeft = Math.ceil((Date.parse(`${member.end_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
+            {stats.expiryAlerts.length > 0 ? stats.expiryAlerts.map((member) => {
+              const endDate = String(member.end_date).slice(0, 10);
+              const daysLeft = Math.ceil((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
               const isUrgent = daysLeft <= 3;
               return (
                 <div 
@@ -315,7 +335,7 @@ const Dashboard = () => {
                       </p>
                       <p className={`text-xs mt-1 ${isUrgent ? 'text-red-700 dark:text-red-300' : 'text-yellow-700 dark:text-yellow-300'}`}>
                         <FaClock className="inline mr-1" size={10} />
-                        Expires in {daysLeft} days • {new Date(member.end_date).toLocaleDateString('en-IN')}
+                        {daysLeft === 0 ? 'Expires today' : `Expires in ${daysLeft} days`} • {new Date(`${endDate}T00:00:00`).toLocaleDateString('en-IN')}
                       </p>
                     </div>
                     <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${
@@ -341,7 +361,7 @@ const Dashboard = () => {
       <Modal
         isOpen={renewalPanelOpen}
         onClose={() => setRenewalPanelOpen(false)}
-        title="Next 7 Days Renewal WhatsApp"
+        title="Next 10 Days Renewal WhatsApp"
         size="xl"
       >
         <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -369,8 +389,8 @@ const Dashboard = () => {
 
         <div className="space-y-3">
           {stats.expiryAlerts.map((member) => {
-            const today = localDate();
-            const daysLeft = Math.ceil((Date.parse(`${member.end_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
+            const endDate = String(member.end_date).slice(0, 10);
+            const daysLeft = Math.ceil((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
             const isSent = openedAlerts.includes(member.id);
             return (
               <div key={member.id} className="grid gap-4 rounded-2xl border border-slate-200 p-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center dark:border-slate-700">
@@ -391,7 +411,7 @@ const Dashboard = () => {
                       {member.mobile_number || 'Phone unavailable'} · {member.package_name || 'Membership'}
                     </p>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      Expires {new Date(`${member.end_date}T00:00:00`).toLocaleDateString('en-IN')} · {daysLeft === 0 ? 'Today' : `${daysLeft} day${daysLeft === 1 ? '' : 's'} left`}
+                      Expires {new Date(`${endDate}T00:00:00`).toLocaleDateString('en-IN')} · {daysLeft === 0 ? 'Today' : `${daysLeft} day${daysLeft === 1 ? '' : 's'} left`}
                     </p>
                   </div>
                 </div>

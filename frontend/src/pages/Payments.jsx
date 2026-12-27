@@ -36,7 +36,6 @@ const Payments = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const paymentKeyRef = useRef(null);
-  const [sortBy, setSortBy] = useState('newest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
@@ -63,11 +62,10 @@ const Payments = () => {
     if ((from || to) && !date) return false;
     return (!from || date >= from) && (!to || date <= to) &&
       (!historyMemberId || String(payment.member_id) === String(historyMemberId));
-  }).sort((left, right) => {
-    if (sortBy === 'amount') return Math.abs(Number(right.amount)) - Math.abs(Number(left.amount));
-    if (sortBy === 'name') return String(left.member_name).localeCompare(String(right.member_name));
-    return String(right.transaction_date || '').localeCompare(String(left.transaction_date || '')) || Number(right.id) - Number(left.id);
-  }), [payments, from, to, historyMemberId, sortBy]);
+  }).sort((left, right) =>
+    String(right.transaction_date || '').slice(0, 10).localeCompare(String(left.transaction_date || '').slice(0, 10)) ||
+    String(right.id).localeCompare(String(left.id), undefined, { numeric: true })
+  ), [payments, from, to, historyMemberId]);
 
   const groupedPayments = useMemo(() => {
     const groups = new Map();
@@ -103,7 +101,7 @@ const Payments = () => {
     });
   }, [filteredPayments]);
 
-  useEffect(() => setPage(1), [from, to, historyMemberId, sortBy]);
+  useEffect(() => setPage(1), [from, to, historyMemberId]);
   const visiblePayments = groupedPayments.slice((page - 1) * pageSize, page * pageSize);
 
   const summary = useMemo(() => filteredPayments.reduce((result, payment) => {
@@ -248,7 +246,6 @@ const Payments = () => {
         <label className="text-sm">Member history<select value={historyMemberId} onChange={(event) => setHistoryMemberId(event.target.value)} className="mt-1 block rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"><option value="">All members</option>{members.map((member) => <option key={member.id} value={member.id}>{member.full_name}</option>)}</select></label>
         <label className="text-sm">From<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="mt-1 block rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950" /></label>
         <label className="text-sm">To<input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="mt-1 block rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950" /></label>
-        <label className="text-sm">Sort by<select value={sortBy} onChange={(event) => setSortBy(event.target.value)} className="mt-1 block rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"><option value="newest">Newest first</option><option value="amount">Amount</option><option value="name">Member name</option></select></label>
         <span className="pb-2 text-sm text-slate-500">{groupedPayments.length} receipts · {filteredPayments.length} payment entries</span>
       </div>
 
