@@ -8,6 +8,7 @@ import Card from '../components/ui/Card';
 import Layout from '../components/layout/Layout';
 import Loader from '../components/ui/Loader';
 import Alert from '../components/ui/Alert';
+import Modal from '../components/ui/Modal';
 import { prepareWhatsAppMessage } from '../utils/whatsapp';
 
 const localDate = () => {
@@ -26,6 +27,7 @@ const Dashboard = () => {
   const [successMessage, setSuccessMessage] = useState('');
   const [loadError, setLoadError] = useState('');
   const [openedAlerts, setOpenedAlerts] = useState([]);
+  const [renewalPanelOpen, setRenewalPanelOpen] = useState(false);
 
   useEffect(() => {
     const loadData = async () => {
@@ -36,6 +38,12 @@ const Dashboard = () => {
         ]);
         setMembers(membersRes.data.data || []);
         setPayments(paymentsRes.data.data || []);
+        try {
+          const savedInitiated = JSON.parse(localStorage.getItem('gymRenewalWhatsappInitiated') || '[]');
+          if (Array.isArray(savedInitiated)) setOpenedAlerts(savedInitiated);
+        } catch {
+          setOpenedAlerts([]);
+        }
       } catch (error) {
         console.error(error);
         setLoadError('Unable to load dashboard data.');
@@ -51,8 +59,12 @@ const Dashboard = () => {
     try {
       const popup = window.open('', '_blank');
       await prepareWhatsAppMessage(member.id, 'renewal', {}, popup);
-      setOpenedAlerts((previous) => [...previous, member.id]);
-      setSuccessMessage('WhatsApp opened with a prepared reminder. Review it and press Send there.');
+      setOpenedAlerts((previous) => {
+        const next = previous.includes(member.id) ? previous : [...previous, member.id];
+        localStorage.setItem('gymRenewalWhatsappInitiated', JSON.stringify(next));
+        return next;
+      });
+      setSuccessMessage('WhatsApp was opened with the renewal reminder. Status is frontend-only; press Send in WhatsApp to deliver it.');
     } catch (error) {
       setLoadError(error.response?.data?.message || error.message || 'Unable to prepare WhatsApp reminder.');
     } finally {
@@ -81,7 +93,7 @@ const Dashboard = () => {
 
     const expiryAlerts = members.filter((member) => {
       const days = (Date.parse(`${member.end_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000;
-      return days >= 0 && days <= 10;
+      return days >= 0 && days <= 7;
     });
 
     return { total, active, expired, todayRevenue, monthlyRevenue, expiryAlerts, pendingMembers, outstanding };
@@ -233,14 +245,23 @@ const Dashboard = () => {
               <FaBell className="text-yellow-600 dark:text-yellow-400" />
               <div>
                 <h3 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Renewal Notifications</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Next 10 days expiry</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Next 7 days expiry</p>
               </div>
             </div>
-            {stats.expiryAlerts.length > 0 && (
-              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-red-600 text-white text-xs font-bold">
-                {stats.expiryAlerts.length}
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={() => setRenewalPanelOpen(true)}
+              disabled={stats.expiryAlerts.length === 0}
+              className="inline-flex items-center gap-2 rounded-2xl bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <FaWhatsapp />
+              Renewal Message / Alert Sent
+              {stats.expiryAlerts.length > 0 && (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white/20 px-1.5 text-[11px]">
+                  {stats.expiryAlerts.length}
+                </span>
+              )}
+            </button>
           </div>
           <div className="space-y-3">
             {stats.expiryAlerts.length > 0 ? stats.expiryAlerts.slice(0, 5).map((member) => {
@@ -265,19 +286,13 @@ const Dashboard = () => {
                         Expires in {daysLeft} days • {new Date(member.end_date).toLocaleDateString('en-IN')}
                       </p>
                     </div>
-                    {Number(member.remaining_amount) > 0 && !openedAlerts.includes(member.id) && (
-                      <button
-                        onClick={() => handleSendExpiryAlert(member)}
-                        disabled={sendingWhatsapp === member.id}
-                        className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50 transition"
-                      >
-                        <FaWhatsapp size={12} />
-                        {sendingWhatsapp === member.id ? 'Sending...' : 'Alert'}
-                      </button>
-                    )}
-                    {Number(member.remaining_amount) > 0 && openedAlerts.includes(member.id) && (
-                      <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Opened · send in WhatsApp</span>
-                    )}
+                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                      openedAlerts.includes(member.id)
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                    }`}>
+                      {openedAlerts.includes(member.id) ? 'Sent' : 'Not Sent'}
+                    </span>
                   </div>
                 </div>
               );
@@ -290,6 +305,75 @@ const Dashboard = () => {
           </div>
         </div>
       </div>
+
+      <Modal
+        isOpen={renewalPanelOpen}
+        onClose={() => setRenewalPanelOpen(false)}
+        title="Next 7 Days Renewal WhatsApp"
+        size="xl"
+      >
+        <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900">
+            <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">Total members</p>
+            <p className="mt-1 text-2xl font-semibold text-slate-900 dark:text-slate-100">{stats.expiryAlerts.length}</p>
+          </div>
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-800 dark:bg-emerald-950">
+            <p className="text-xs uppercase tracking-[0.18em] text-emerald-700 dark:text-emerald-300">Sent</p>
+            <p className="mt-1 text-2xl font-semibold text-emerald-700 dark:text-emerald-300">
+              {stats.expiryAlerts.filter((member) => openedAlerts.includes(member.id)).length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950">
+            <p className="text-xs uppercase tracking-[0.18em] text-amber-700 dark:text-amber-300">Not Sent</p>
+            <p className="mt-1 text-2xl font-semibold text-amber-700 dark:text-amber-300">
+              {stats.expiryAlerts.filter((member) => !openedAlerts.includes(member.id)).length}
+            </p>
+          </div>
+        </div>
+
+        <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+          “Sent” means the WhatsApp action was initiated in this browser. It is not delivery confirmation.
+        </p>
+
+        <div className="space-y-3">
+          {stats.expiryAlerts.map((member) => {
+            const today = localDate();
+            const daysLeft = Math.ceil((Date.parse(`${member.end_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
+            const isSent = openedAlerts.includes(member.id);
+            return (
+              <div key={member.id} className="grid gap-4 rounded-2xl border border-slate-200 p-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center dark:border-slate-700">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">{member.full_name}</p>
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                      isSent
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+                    }`}>
+                      {isSent ? 'Sent' : 'Not Sent'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                    {member.mobile_number || 'Phone unavailable'} · {member.package_name || 'Membership'}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Expires {new Date(`${member.end_date}T00:00:00`).toLocaleDateString('en-IN')} · {daysLeft === 0 ? 'Today' : `${daysLeft} day${daysLeft === 1 ? '' : 's'} left`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSendExpiryAlert(member)}
+                  disabled={sendingWhatsapp === member.id}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 md:w-auto"
+                >
+                  <FaWhatsapp />
+                  {sendingWhatsapp === member.id ? 'Opening…' : 'WhatsApp'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
     </Layout>
   );
 };
