@@ -38,6 +38,29 @@ const buildAssetUrl = (assetPath) =>
   `${BACKEND_ASSET_URL.replace(/\/+$/, '')}/${String(assetPath).replace(/^\/+/, '')}`;
 const prettyText = (value) => String(value || '').replace(/_/g, ' ');
 
+/* Client-side search: name, mobile number (digits or formatted), package, membership ID.
+   Runs on already-loaded rows, so typing never triggers a network request. */
+const matchesSearch = (item, rawQuery) => {
+  const query = String(rawQuery || '').trim().toLowerCase();
+  if (!query) return true;
+  const queryDigits = query.replace(/\D/g, '');
+  const fields = [
+    item.full_name,
+    item.mobile_number,
+    item.package_name,
+    item.membership_id,
+    item.membership_no,
+    item.member_code,
+    item.member_id,
+  ];
+  return fields.some((value) => {
+    if (value === null || value === undefined || value === '') return false;
+    const text = String(value).toLowerCase();
+    if (text.includes(query)) return true;
+    return queryDigits.length > 0 && String(value).replace(/\D/g, '').includes(queryDigits);
+  });
+};
+
 const renewalStatusClass = (status) =>
   status === 'overdue'
     ? 'bg-red-500/15 text-red-700 dark:text-red-300'
@@ -103,12 +126,13 @@ const Renewals = () => {
   const [packages, setPackages] = useState([]);
   const [photoMap, setPhotoMap] = useState({});
   const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [period, setPeriod] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const hasLoadedRef = useRef(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -149,12 +173,12 @@ const Renewals = () => {
     return { from: '', to: '' };
   }, [period, from, to]);
 
+  /* Fetches depend only on date range and status. Search is NOT sent to the server. */
   const loadData = async (signal) => {
     const filterParams = {
       from: range.from || undefined,
       to: range.to || undefined,
       status: statusFilter,
-      search: debouncedSearch || undefined,
     };
     const [membersResponse, historyResponse, packagesResponse] = await Promise.all([
       axios.get('/renewals', { params: { ...filterParams, view: 'due' }, signal }),
@@ -179,13 +203,14 @@ const Renewals = () => {
   };
 
   useEffect(() => {
-    const timeout = setTimeout(() => setDebouncedSearch(search.trim()), 250);
-    return () => clearTimeout(timeout);
-  }, [search]);
-
-  useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+    /* Only the very first load shows the full-page loader. Later refreshes
+       keep the page mounted so the filters keep their state. */
+    if (hasLoadedRef.current) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     loadData(controller.signal)
       .catch((loadError) => {
         if (!controller.signal.aborted) {
@@ -193,12 +218,16 @@ const Renewals = () => {
         }
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          hasLoadedRef.current = true;
+          setLoading(false);
+          setRefreshing(false);
+        }
       });
     return () => controller.abort();
-  // loadData uses the current range and should refresh when the filter changes.
+  // loadData reads the current range and status, so refetch only when those change.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range.from, range.to, statusFilter, debouncedSearch]);
+  }, [range.from, range.to, statusFilter]);
 
   const photoFor = (row) => {
     const photo = row?.photo || photoMap[row?.member_id] || photoMap[row?.id];
@@ -211,21 +240,24 @@ const Renewals = () => {
     setImagePreviewOpen(true);
   };
 
-  const normalizedSearch = search.trim().toLowerCase();
-  const filteredMembers = useMemo(() => members.filter((item) => [item.full_name, item.mobile_number, item.package_name]
-    .some((value) => String(value || '').toLowerCase().includes(normalizedSearch)))
+  const filteredMembers = useMemo(() => members
+    .filter((item) => matchesSearch(item, search))
     .sort((left, right) => sortBy === 'amount'
       ? Number(right.amount) - Number(left.amount)
-      : String(left.end_date).localeCompare(String(right.end_date))), [members, normalizedSearch, sortBy]);
+      : String(left.end_date).localeCompare(String(right.end_date))), [members, search, sortBy]);
 
+  /* Reset to page 1 when the search text or other filters change */
   useEffect(() => { setPage(1); setHistoryPage(1); }, [range.from, range.to, statusFilter, search, sortBy]);
+
   const visibleMembers = filteredMembers.slice((page - 1) * pageSize, page * pageSize);
-  const filteredHistory = useMemo(() => history.filter((item) => [item.full_name, item.mobile_number, item.package_name]
-    .some((value) => String(value || '').toLowerCase().includes(normalizedSearch)))
+
+  const filteredHistory = useMemo(() => history
+    .filter((item) => matchesSearch(item, search))
     .sort((left, right) =>
       String(right.renewal_date || '').slice(0, 10).localeCompare(String(left.renewal_date || '').slice(0, 10)) ||
       String(right.id).localeCompare(String(left.id), undefined, { numeric: true })
-    ), [history, normalizedSearch]);
+    ), [history, search]);
+
   const visibleHistory = filteredHistory.slice((historyPage - 1) * pageSize, historyPage * pageSize);
 
   const openRenewal = async (selected) => {
@@ -526,6 +558,7 @@ const Renewals = () => {
     );
   };
 
+  /* Full-page loader only on the first load */
   if (loading) return <Loader />;
 
   const modalPhoto = member ? photoFor(member) : null;
@@ -553,7 +586,20 @@ const Renewals = () => {
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="relative sm:col-span-2 lg:col-span-4">
           <FaSearch className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, phone, package" className={`${filterClass} pl-11`} />
+          <input
+            type="text"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search name, mobile number, membership ID, package"
+            aria-label="Search renewals"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className={`${filterClass} pl-11 ${refreshing ? 'pr-28' : ''}`}
+          />
+          {refreshing && (
+            <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-xs text-slate-400">Updating…</span>
+          )}
         </div>
         <select value={period} onChange={(event) => setPeriod(event.target.value)} className={filterClass} aria-label="Renewal period">
           <option value="all">All renewal dates</option><option value="today">Today</option><option value="tomorrow">Tomorrow</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom date range</option>
